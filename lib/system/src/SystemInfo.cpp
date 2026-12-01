@@ -65,6 +65,8 @@ bool lastResetWasAbnormal() {
   }
 }
 
+bool lastResetWasPowerOn() { return g_reason == ESP_RST_POWERON || g_reason == ESP_RST_EXT; }
+
 void breadcrumb(const char* where) {
   strncpy(g_crumb.where, where, kCrumbLen - 1);
   g_crumb.where[kCrumbLen - 1] = '\0';

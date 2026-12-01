@@ -121,12 +121,12 @@ void handleStatus() {
   int n = snprintf(g.response, kResponseSize,
                    "{\"mode\":\"service\",\"firmware\":\"%s\",\"service\":{\"ssid\":\"%s\",\"clients\":%u,"
                    "\"uptimeS\":%lu,\"secondsLeft\":%lu,\"apTimeoutMin\":%u,\"noClientExitS\":%lu,"
-                   "\"defaultPassword\":%s,\"freeHeap\":%lu,\"minFreeHeap\":%lu},"
+                   "\"startup\":%s,\"defaultPassword\":%s,\"freeHeap\":%lu,\"minFreeHeap\":%lu},"
                    "\"slot\":\"%s\",\"lastUpdateRolledBack\":%s,\"snapshot\":",
                    SBH_FW_VERSION, g.ssid, mode.clients(), static_cast<unsigned long>(sysinfo::uptimeMs() / 1000),
                    static_cast<unsigned long>(mode.secondsLeft(now)), g.options.apTimeoutMin,
                    static_cast<unsigned long>(g.noClientExit.secondsLeft(mode.clients(), now)),
-                   servicepw::isSet() ? "false" : "true",
+                   g.options.startupWindowSec > 0 ? "true" : "false", servicepw::isSet() ? "false" : "true",
                    static_cast<unsigned long>(sysinfo::freeHeap()), static_cast<unsigned long>(sysinfo::minFreeHeap()),
                    g.running.partition, g.running.previousRolledBack ? "true" : "false");
   size_t len = static_cast<size_t>(n);
@@ -606,7 +606,11 @@ bool ServiceMode::begin(const Options& options) {
   g.server->begin();
 
   g.lastActivityMs = millis();
-  g.noClientExit.begin(g.lastActivityMs, static_cast<uint32_t>(options.idleExitSec) * 1000u);
+  g.noClientExit.begin(g.lastActivityMs, static_cast<uint32_t>(options.idleExitSec) * 1000u,
+                       static_cast<uint32_t>(options.startupWindowSec) * 1000u);
+  if (options.startupWindowSec > 0) {
+    LOGI(kTag, "started at power-on: normal mode follows in %u s unless a device connects", options.startupWindowSec);
+  }
   LOGI(kTag, "access point \"%s\" up at %s, closes after %u min without activity", g.ssid,
        WiFi.softAPIP().toString().c_str(), g.options.apTimeoutMin);
   if (options.idleExitSec > 0) {
@@ -658,7 +662,9 @@ void ServiceMode::loop(uint32_t nowMs) {
     ESP.restart();
   }
   if (secondsLeft(nowMs) == 0 || nobodyLeft) {
-    if (nobodyLeft) {
+    if (nobodyLeft && !g.noClientExit.clientSeen()) {
+      LOGI(kTag, "no device connected within %u s after power-on, starting normal mode", g.options.startupWindowSec);
+    } else if (nobodyLeft) {
       LOGI(kTag, "no device connected for %u s, restarting into normal mode", g.options.idleExitSec);
     } else {
       LOGI(kTag, "no activity for %u min, restarting into normal mode", g.options.apTimeoutMin);

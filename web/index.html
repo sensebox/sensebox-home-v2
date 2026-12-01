@@ -92,6 +92,7 @@ the line <code># time synced: …</code> in the file converts them. The box read
 <label for="devEui">LoRaWAN DevEUI (16 hex digits, as in TTN)</label><div class="row"><input id="devEui" maxlength="23"><button data-field="uplinks.devEui">Save</button></div>
 <label for="joinEui">LoRaWAN JoinEUI / AppEUI</label><div class="row"><input id="joinEui" maxlength="23"><button data-field="uplinks.joinEui">Save</button></div>
 <label for="appKey">LoRaWAN AppKey (32 hex digits; currently <span id="appKeyState">-</span>)</label><div class="row"><input id="appKey" maxlength="32" autocomplete="off"><button id="saveAppKey">Save</button></div>
+<label for="startupWin">Service mode after power-on, in seconds (stays open if a device connects in that time; 0 = off, measure right away)</label><div class="row"><input id="startupWin" type="number" min="0" max="3600" step="1"><button id="saveStartupWin">Save</button></div>
 <label for="svcPw">Service WiFi password (8–63 characters; currently <span id="pwState">-</span>)</label><div class="row"><input id="svcPw" type="password" maxlength="63" autocomplete="new-password"><button id="saveSvcPw">Save</button></div>
 <div class="msg" id="settingsMsg"></div></div>
 
@@ -128,7 +129,7 @@ function serviceInfo(sv){$('left').textContent=dur(sv.secondsLeft);
  $('pwWarn').hidden=!sv.defaultPassword;$('pwState').textContent=sv.defaultPassword?'the default':'your own';}
 async function loadStatus(){const st=await api('/api/status');serviceInfo(st.service);$('fw').textContent='firmware '+st.firmware+' · WiFi '+st.service.ssid;
  $('fwVersion').textContent=st.firmware;$('fwSlot').textContent=st.slot||'-';$('fwRolledBack').textContent=st.lastUpdateRolledBack?' An earlier update was rolled back. ':' ';
- const s=st.snapshot;if(!s){$('savedWhen').textContent='- none available';grid($('overview'),[['Status','no saved status (service mode was not started with the button)']]);return;}
+ const s=st.snapshot;if(!s){$('savedWhen').textContent='- none available';grid($('overview'),[['Status',st.service.startup?'no saved status (service mode started at power-on, before measuring)':'no saved status (service mode was not started with the button)']]);return;}
  savedWhen(st);
  $('title').textContent='senseBox:home '+(s.station||'');
  grid($('overview'),[['Overall',s.overall,s.overall],['Mode',s.safeMode?'safe mode':'normal'],['Uptime then',dur(s.uptimeS)],['Clock then',s.utc?'synced':'not synced'],['Last reset',s.resetReason],['Free heap',s.heap.free+' B (min '+s.heap.minFree+')']]);
@@ -138,7 +139,7 @@ async function loadStatus(){const st=await api('/api/status');serviceInfo(st.ser
  table($('components'),['Component','Status','Errors','Last error'],s.components.map(c=>[c.name,[c.status,c.status],c.errorCount,c.lastError]));}
 async function loadConfig(){const r=await api('/api/config');if(!r.config){$('cfgMsg').textContent='Error: '+r.error;return;}
  $('cfg').value=JSON.stringify(r.config,null,2);$('name').value=r.config.station.name;const u=(r.config.uplinks||[]).find(x=>x.type.startsWith('lorawan-'));
- $('devEui').value=u?u.devEui:'';$('joinEui').value=u?u.joinEui:'';$('appKeyState').textContent=r.appKeySet?'set':'not set';
+ $('devEui').value=u?u.devEui:'';$('startupWin').value=r.config.service?r.config.service.startupWindowSec:'';$('joinEui').value=u?u.joinEui:'';$('appKeyState').textContent=r.appKeySet?'set':'not set';
  $('cfgMsg').textContent=r.differsFromRunning?'Stored configuration differs from the one that ran before: restart to apply.':'';}
 function fmtLog(lines){return lines.map(l=>'['+String(l.uptimeS).padStart(7)+'] '+l.level+' '+l.tag.padEnd(8)+' '+l.msg).join('\n')||'(empty)';}
 let logBefore=[];
@@ -172,6 +173,12 @@ sdFileList({api:'/api/sdlogs',id:'sd',button:'sdList',newest:'Most recent log fi
 sdFileList({api:'/api/sddata',id:'sdData',button:'sdDataList',newest:'Most recent measurement file: it ends where service mode was started'});
 document.querySelectorAll('button[data-field]').forEach(b=>b.onclick=async()=>{const input=b.parentElement.querySelector('input');
  const res=await api('/api/config/field',{field:b.dataset.field,value:input.value.trim()});show($('settingsMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();});
+// A normal config setting (no single-field API): saves the stored config with the new value.
+$('saveStartupWin').onclick=async()=>{const v=$('startupWin').value.trim();
+ if(!/^\d+$/.test(v)||+v>3600){show($('settingsMsg'),{ok:false,error:'enter 0 to 3600 seconds'});return;}
+ const r=await api('/api/config');if(!r.config){show($('settingsMsg'),r);return;}
+ r.config.service=r.config.service||{};r.config.service.startupWindowSec=+v;
+ const res=await api('/api/config',JSON.stringify(r.config));show($('settingsMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();};
 $('saveAppKey').onclick=async()=>{const res=await api('/api/appkey',{appKey:$('appKey').value.trim()});show($('settingsMsg'),res,'AppKey saved. Restart to apply.');if(res.ok){$('appKey').value='';loadConfig();}};
 $('saveSvcPw').onclick=async()=>{const res=await api('/api/service-password',{password:$('svcPw').value});
  show($('settingsMsg'),res,'Password saved. After the restart, join this WiFi with the new password.');if(res.ok){$('svcPw').value='';loadStatus();}};

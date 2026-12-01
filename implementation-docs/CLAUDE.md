@@ -14,7 +14,7 @@ PlatformIO isn't on PATH; use `~/.platformio/penv/bin/pio`.
 - Native unit tests: `pio test -e native` (all pure logic; must stay green)
 - Flash + monitor: `pio run -e mcu_s2_dev -t upload && pio device monitor`
 - Serial console on the device: type `help` (status, config, config-set, appkey, service-password, log, reboot)
-- Service mode: hold BOOT ≥ 3 s and release (the box restarts into it); leave it with any restart. Web UI source is `web/index.html` (embedded at build time, no external resources allowed)
+- Service mode: hold BOOT ≥ 3 s and release (the box restarts into it), or automatically for `service.startupWindowSec` (default 90 s) after power-on; leave it with any restart. Web UI source is `web/index.html` (embedded at build time, no external resources allowed)
 
 ## Code layout
 - `src/` composition root only (`main.cpp`) plus the serial console.

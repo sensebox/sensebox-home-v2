@@ -129,7 +129,8 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     }
   } else if (strcmp(line, "reboot") == 0) {
     // A requested reboot is a normal start: it never counts as a crash, ends safe mode, and
-    // (the service-mode request being one-shot) also ends service mode.
+    // (the service-mode request being one-shot) also ends service mode. It never opens the
+    // startup window of service mode (only a power-on does).
     persist::saveUnhealthyBoots(0);
     app_.storage.flushNow(nowMs);  // don't lose the last seconds of log/measurements
     if (app_.selfTest.running()) Serial.println("note: the new firmware hasn't passed its self-test yet, so it is rolled back");

@@ -191,6 +191,27 @@ void test_no_client_exit_waits_for_first_client() {
   TEST_ASSERT_FALSE(off.update(0, 0xFFFFFFFFu));
 }
 
+void test_no_client_exit_startup_window() {
+  NoClientExit e;
+  e.begin(1000, 60000, 90000);
+  TEST_ASSERT_FALSE(e.update(0, 1000 + 89999));
+  TEST_ASSERT_TRUE(e.update(0, 1000 + 90000));  // nobody joined in time: normal mode
+  TEST_ASSERT_FALSE(e.clientSeen());
+
+  // A device joined: the window no longer applies, only idleExit after it left.
+  e.begin(0, 60000, 90000);
+  TEST_ASSERT_FALSE(e.update(1, 30000));
+  TEST_ASSERT_TRUE(e.clientSeen());
+  TEST_ASSERT_FALSE(e.update(1, 10u * 60000u));
+  TEST_ASSERT_FALSE(e.update(0, 10u * 60000u));
+  TEST_ASSERT_TRUE(e.update(0, 11u * 60000u));
+
+  // idleExit off: a device that joined keeps service mode open (apTimeoutMin still applies).
+  e.begin(0, 0, 90000);
+  TEST_ASSERT_FALSE(e.update(1, 1000));
+  TEST_ASSERT_FALSE(e.update(0, 60u * 60000u));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_phenomenon_names_roundtrip);
@@ -204,5 +225,6 @@ int main() {
   RUN_TEST(test_gps_to_unix);
   RUN_TEST(test_logger_ring_levels_and_sinks);
   RUN_TEST(test_no_client_exit_waits_for_first_client);
+  RUN_TEST(test_no_client_exit_startup_window);
   return UNITY_END();
 }

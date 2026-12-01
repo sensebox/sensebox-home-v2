@@ -119,6 +119,7 @@ void test_invalid_configs_are_rejected() {
   expectRejected("{\"schemaVersion\":1,\"storage\":{\"lowWatermarkPct\":30,\"highWatermarkPct\":20}}",
                  "lowWatermarkPct");
   expectRejected("{\"schemaVersion\":1,\"service\":{\"idleExitSec\":3601}}", "service.idleExitSec");
+  expectRejected("{\"schemaVersion\":1,\"service\":{\"startupWindowSec\":3601}}", "service.startupWindowSec");
   expectRejected("{\"schemaVersion\":1,\"station\":{\"name\":\"0123456789012345678901234567890123456789\"}}",
                  "longer than");
 }
@@ -292,8 +293,9 @@ void test_service_settings_default_and_roundtrip() {
   const char* minimal = "{\"schemaVersion\":1}";
   TEST_ASSERT_TRUE(decode(minimal, strlen(minimal), g_cfg).ok);
   TEST_ASSERT_EQUAL(60, g_cfg.service.idleExitSec);
+  TEST_ASSERT_EQUAL(90, g_cfg.service.startupWindowSec);
 
-  const char* json = "{\"schemaVersion\":1,\"service\":{\"idleExitSec\":0}}";
+  const char* json = "{\"schemaVersion\":1,\"service\":{\"idleExitSec\":0,\"startupWindowSec\":0}}";
   DecodeResult r = decode(json, strlen(json), g_cfg);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
   char out[4096];
@@ -303,6 +305,7 @@ void test_service_settings_default_and_roundtrip() {
   r = decode(out, len, g_cfg2);
   TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
   TEST_ASSERT_EQUAL(0, g_cfg2.service.idleExitSec);
+  TEST_ASSERT_EQUAL(0, g_cfg2.service.startupWindowSec);
   TEST_ASSERT_EQUAL(15, g_cfg2.service.apTimeoutMin);
 }
 

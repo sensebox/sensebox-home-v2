@@ -258,7 +258,14 @@ bool wantsFastLoop() {
   return g_serviceRequested || g_button.pressed() || board::serviceButtonPressed() || Serial.available() > 0;
 }
 
-void startServiceMode() {
+// Service mode at power-on (service.startupWindowSec): only after a power-on or the reset button,
+// not after software restarts (leaving service mode, console `reboot`, OTA) or crashes, so leaving
+// the window by a restart starts normal mode. Never while a fresh update waits for its self-test.
+bool wantsStartupServiceMode() {
+  return g_config.service.startupWindowSec > 0 && sysinfo::lastResetWasPowerOn() && !g_running.pendingVerify;
+}
+
+void startServiceMode(bool startup) {
   sysinfo::breadcrumb("service");
   g_led.setMode(StatusLed::Mode::ServiceMode);
   // The web server can wait up to 5 s for a slow client (e.g. a POST body that stalls); with the
@@ -266,7 +273,8 @@ void startServiceMode() {
   sysinfo::watchdogSetTimeout(15000);
   const StatusSnapshot& snap = bootmode::snapshot();
   const bool haveSnapshot = snapshot::isValid(snap);
-  LOGI(kTag, "SERVICE MODE: sensors and LoRaWAN are off%s", haveSnapshot ? "" : " (no saved status)");
+  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s", startup ? " (power-on)" : "",
+       haveSnapshot ? "" : " (no saved status)");
 
   ServiceMode::Options options;
   options.running = &g_config;
@@ -275,6 +283,7 @@ void startServiceMode() {
   options.boardRevision = g_identity.hardware;
   options.apTimeoutMin = g_config.service.apTimeoutMin;
   options.idleExitSec = g_config.service.idleExitSec;
+  options.startupWindowSec = startup ? g_config.service.startupWindowSec : 0;
   if (!g_service.begin(options)) {
     LOGE(kTag, "service mode could not start; console still works, 'reboot' to return to normal mode");
   }
@@ -318,13 +327,20 @@ void setup() {
   }
 
   loadConfig();
+  // Decided after the config is loaded (the window length is a config setting). Safe mode is not
+  // possible here: a power-on is a normal start for the boot guard.
+  bool startupService = false;
+  if (!g_app.serviceMode && wantsStartupServiceMode()) {
+    g_app.serviceMode = true;
+    startupService = true;
+  }
 
   // The self-test runs in normal (and safe) mode. A fresh update that starts in service mode is
   // rolled back by the next restart, because nothing marks it valid.
   g_selfTest.begin(g_running.pendingVerify && !g_app.serviceMode);
 
   if (g_app.serviceMode) {
-    startServiceMode();
+    startServiceMode(startupService);
   } else if (g_app.safeMode) {
     LOGE(kTag, "SAFE MODE: %u crashes in a row without reaching a healthy state; sensors and uplinks stay off",
          g_bootGuard.unhealthyBoots());

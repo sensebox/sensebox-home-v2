@@ -111,6 +111,10 @@ struct ServiceConfig {
   // Service mode ends this many seconds after the last device left the AP (0 = off; then only
   // apTimeoutMin applies).
   uint16_t idleExitSec = 60;
+  // After power-on (or the reset button) the box first starts service mode for this many
+  // seconds. If a device joins the AP in that time, service mode stays open (the rules above
+  // apply); otherwise the box restarts into normal mode. 0 = off: start normal mode directly.
+  uint16_t startupWindowSec = 90;
 };
 
 struct StationConfig {

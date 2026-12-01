@@ -12,7 +12,8 @@
 // WiFi stack alone needs a large part of the RAM. The status of normal operation comes from the
 // snapshot taken before the restart. Leaving service mode = restart (reboot button in the web UI,
 // `reboot` on the console, power cycle, the inactivity timeout, or no device connected for
-// `idleExitSec`).
+// `idleExitSec`). Started at power-on (`startupWindowSec` > 0), it also ends if no device joins
+// within that time.
 // Activity = a device joining the AP, page loads, user actions in the web UI and console input.
 // A phone that just stays connected, the UI's automatic status poll and the OS's captive-portal
 // probes do not count.
@@ -44,6 +45,8 @@ class ServiceMode {
     const char* boardRevision = "";            // hardware revision, checked against OTA images
     uint16_t apTimeoutMin = 15;
     uint16_t idleExitSec = 60;  // 0 = off
+    // > 0: started at power-on; restart into normal mode if no device joins within this time.
+    uint16_t startupWindowSec = 0;
   };
 
   // Starts AP, DNS and web server. Returns false if WiFi or memory fails.

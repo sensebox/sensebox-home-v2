@@ -19,6 +19,8 @@ const char* resetReason();
 const char* previousBreadcrumb();
 // True if the last reset was caused by a crash, watchdog or brown-out.
 bool lastResetWasAbnormal();
+// Power-on or the reset button (EN pin): the box was (re)started by a person or the power supply.
+bool lastResetWasPowerOn();
 
 // Records what the firmware is doing right now, for post-mortem analysis. Cheap; call at
 // phase changes, not in tight loops. `where` is copied (truncated to 23 chars).

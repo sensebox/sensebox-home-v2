@@ -210,6 +210,9 @@ bool decodeRoot(JsonObjectConst root, StationConfig& cfg, DecodeResult& r) {
   JsonObjectConst service = root["service"];
   if (!readUInt(service["apTimeoutMin"], cfg.service.apTimeoutMin, 1, 240, "service.apTimeoutMin", r)) return false;
   if (!readUInt(service["idleExitSec"], cfg.service.idleExitSec, 0, 3600, "service.idleExitSec", r)) return false;
+  if (!readUInt(service["startupWindowSec"], cfg.service.startupWindowSec, 0, 3600, "service.startupWindowSec", r)) {
+    return false;
+  }
 
   JsonVariantConst deployment = root["deployment"];
   if (!deployment.isNull()) {
@@ -320,6 +323,7 @@ size_t encode(const StationConfig& cfg, char* buf, size_t cap, bool pretty) {
   JsonObject service = doc["service"].to<JsonObject>();
   service["apTimeoutMin"] = cfg.service.apTimeoutMin;
   service["idleExitSec"] = cfg.service.idleExitSec;
+  service["startupWindowSec"] = cfg.service.startupWindowSec;
 
   JsonDocument deployment;
   if (deserializeJson(deployment, cfg.deploymentJson) == DeserializationError::Ok) doc["deployment"] = deployment;

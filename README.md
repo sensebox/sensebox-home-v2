@@ -129,6 +129,8 @@ The MCU S2 has no PSRAM, and WiFi needs a large part of the RAM. So service mode
 
 Or type `service` on the [serial console](#serial-console).
 
+**At power-on** (or the reset button) the box starts in service mode by itself for 90 seconds (LED blue). Connect to its WiFi in that time and service mode stays open; otherwise the box starts measuring. Other restarts skip this: `reboot` on the serial console, a firmware update, leaving service mode, and restarts after a crash. Change the time under **Settings** on the web page or as `service.startupWindowSec` in the configuration; `0` turns it off.
+
 Press BOOT only *after* the box has started. Held during power-on or reset, it puts the chip into flashing mode instead.
 
 **Connect:**
@@ -144,6 +146,7 @@ Press BOOT only *after* the box has started. Held during power-on or reset, it p
 - **Measurements** (expandable): the measurement files (CSV) on the SD card, listed and downloaded the same way (**Show measurement files**).
 - **Settings** (expandable):
   - station name, DevEUI, JoinEUI and AppKey (the AppKey can only be written, never read)
+  - how long service mode runs after power-on (seconds, `0` = off)
   - the service WiFi password (write-only)
   - the complete config as JSON, to edit
 - **Firmware update**, see [Firmware update (OTA)](#firmware-update-ota).
