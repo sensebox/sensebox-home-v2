@@ -247,6 +247,12 @@ void SerialConsole::printStatus(uint32_t nowMs) {
   } else {
     Serial.printf("wifi: off, network %s\n", wificred::isSet() ? "stored" : "not set");
   }
+  if (app_.osem != nullptr) {
+    const OsemUplink::Stats& os = app_.osem->stats();
+    Serial.printf("opensensemap: uploads %lu, dropped %lu, retries %lu, last at utc %lu\n",
+                  static_cast<unsigned long>(os.sent), static_cast<unsigned long>(os.dropped),
+                  static_cast<unsigned long>(os.retries), static_cast<unsigned long>(os.lastSentUtc));
+  }
 
   const SdStore::Status sd = app_.storage.status();
   if (!sd.enabled) {

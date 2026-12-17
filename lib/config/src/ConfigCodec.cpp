@@ -190,7 +190,14 @@ bool decodeRoot(JsonObjectConst root, StationConfig& cfg, DecodeResult& r) {
       if (isLoRaWan(u.type) && !decodeLoRaWan(item.as<JsonObjectConst>(), u.type, u.lorawan, cfg, cfg.uplinkCount, r)) {
         return false;
       }
+      if (u.type == UplinkType::OpenSenseMap) {
+        if (cfg.osem() != nullptr) return fail(r, "uplinks[%u]: only one opensensemap uplink", cfg.uplinkCount);
+        if (!readUInt(item["intervalSec"], u.osem.intervalSec, 60, 86400, "uplinks.intervalSec", r)) return false;
+      }
       ++cfg.uplinkCount;
+    }
+    if (cfg.osem() != nullptr && cfg.hasLoRaWan()) {
+      return fail(r, "uplinks: opensensemap needs WiFi, which is off with LoRaWAN");
     }
   }
 
@@ -316,6 +323,7 @@ size_t encode(const StationConfig& cfg, char* buf, size_t cap, bool pretty) {
     const UplinkConfig& u = cfg.uplinks[i];
     JsonObject o = uplinks.add<JsonObject>();
     o["type"] = uplinkTypeName(u.type);
+    if (u.type == UplinkType::OpenSenseMap) o["intervalSec"] = u.osem.intervalSec;
     if (isLoRaWan(u.type)) {
       o["devEui"] = u.lorawan.devEui;
       o["joinEui"] = u.lorawan.joinEui;

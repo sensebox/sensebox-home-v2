@@ -69,6 +69,27 @@ and stays at the same address; it goes back to measuring by itself.</p><div clas
 <div class="msg" id="hostMsg"></div></div>
 </details>
 
+<details class="card" id="osemCard"><summary>openSenseMap</summary>
+<div class="part"><p class="note" id="osemState">Loading…</p>
+<form id="osemLogin" hidden>
+<p class="note">Sign in with your openSenseMap account to create a box for this station. Your password goes directly from this browser to the openSenseMap; the station never gets it.
+No account yet? <a href="https://opensensemap.org" target="_blank" rel="noopener" style="color:var(--acc)">opensensemap.org</a></p>
+<label for="osemUser">E-mail or user name</label><input id="osemUser" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<label for="osemPw">Password</label><input id="osemPw" type="password" autocomplete="current-password" required>
+<div class="row" style="margin-top:10px"><button id="osemSignIn">Sign in</button></div></form>
+<form id="osemNew" hidden>
+<label for="osemName">Name of the box</label><input id="osemName" maxlength="31" required>
+<label for="osemExp">Where it measures</label><select id="osemExp"><option value="outdoor">Outdoors</option><option value="indoor">Indoors</option></select>
+<div id="osemLocBox"><label for="osemLoc">Location: latitude, longitude (e.g. 51.96071, 7.62613; map services show it when you right-click a place)</label><input id="osemLoc" inputmode="text" autocomplete="off">
+<label for="osemHeight">Height above ground in metres (optional)</label><input id="osemHeight" inputmode="decimal" autocomplete="off"></div>
+<label for="osemInt">Upload interval in minutes</label><input id="osemInt" type="number" min="1" max="1440" step="1" required>
+<p class="note" style="margin-top:10px">These sensors are created. Name, location and measured values are public on the openSenseMap.</p>
+<div class="tw"><table id="osemSensors"></table></div>
+<div class="row" style="margin-top:10px"><button id="osemCreate">Create box and start uploading</button></div></form>
+<button id="osemRetry" hidden>Save again</button> <button class="sec" id="osemForget" hidden>Disconnect</button>
+<div class="msg" id="osemMsg"></div></div>
+</details>
+
 <details class="card" id="statusCard"><summary>Status</summary>
 <div class="saved" id="statusBox">
 <div class="savedHead" id="savedHead"><span class="tag">SAVED · NOT LIVE</span>
@@ -257,12 +278,66 @@ $('fwUpload').onclick=()=>{const f=$('fwFile').files[0],msg=$('fwMsg'),bar=$('fw
   else{bar.hidden=true;msg.textContent='Not installed: '+(r.error||('HTTP '+x.status));$('fwUpload').disabled=false;}uploading=false;};
  x.onerror=()=>{uploading=false;msg.textContent='Upload failed (connection lost at '+bar.value+' %). Nothing was changed; try again. The serial log of the box shows the reason.';bar.hidden=true;$('fwUpload').disabled=false;};
  uploading=true;$('fwUpload').disabled=true;bar.hidden=false;bar.value=0;msg.textContent='Uploading…';x.open('POST','/api/ota');x.setRequestHeader('X-SenseBox','1');x.send(fd);});};
+// openSenseMap: this page signs in and creates the box there; the station only gets the ids and the box's token.
+const OSEM='https://api.opensensemap.org';
+let osem=null,osemToken='',osemCreated=null;  // osemCreated: box exists on the openSenseMap, but isn't stored on the station yet
+function osemShow(id){['osemLogin','osemNew','osemRetry','osemForget'].forEach(x=>$(x).hidden=x!==id);}
+async function osemApi(path,body){const h={'Content-Type':'application/json'};if(osemToken)h.Authorization='Bearer '+osemToken;
+ const r=await fetch(OSEM+path,{method:'POST',headers:h,body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.message||'HTTP '+r.status),{answered:true});return j;}
+function osemLink(id){const a=document.createElement('a');a.href='https://opensensemap.org/explore/'+encodeURIComponent(id);a.target='_blank';a.rel='noopener';a.style.color='var(--acc)';a.textContent='Show the box on the openSenseMap';return a;}
+async function loadOsem(){if(osemCreated)return;const el=$('osemState');osemShow('');const r=await api('/api/osem');if(!r.ok){el.textContent='Error: '+r.error;return;}osem=r;
+ if(r.loRaWan){el.textContent='This station sends over LoRaWAN, so it cannot upload over WiFi.';return;}
+ if(r.registered){const missing=r.sensors.filter(s=>!s.registered).map(s=>s.title);let t='Connected. ';
+  if(!r.enabled)t='A box is registered, but the configuration has no "opensensemap" uplink, so nothing is uploaded. ';
+  else{t+='Uploads every '+r.intervalSec/60+' min. ';if(live){const st=await api('/api/status'),s=st.snapshot,c=s&&s.components.find(x=>x.name==='uplink:osem');
+   if(c){t+=c.lastSuccessUptimeS?'Last upload '+dur(s.uptimeS-c.lastSuccessUptimeS)+' ago. ':'No upload since the last start yet. ';if(c.status!=='ok'&&c.lastError)t+='Problem: '+c.lastError+'. ';}}}
+  if(missing.length)t+='Not uploaded, because added after the box was created: '+missing.join(', ')+'. ';
+  el.textContent=t;el.appendChild(osemLink(r.boxId));osemShow('osemForget');return;}
+ if(ownWifi){el.textContent='Set up the WiFi above first. Then open this page in your network to connect the station to the openSenseMap.';return;}
+ if(!r.sensors.length){el.textContent='No sensors are configured yet. Add them under Settings first.';return;}
+ if(r.sensorTotal>r.maxSensors){el.textContent='Too many measured values ('+r.sensorTotal+', at most '+r.maxSensors+').';return;}
+ el.textContent='Not connected.';osemShow(osemToken?'osemNew':'osemLogin');}
+$('osemLogin').onsubmit=async e=>{e.preventDefault();const msg=$('osemMsg'),b=$('osemSignIn');b.disabled=true;msg.className='msg';msg.textContent='Signing in…';osemToken='';
+ try{const r=await osemApi('/users/sign-in',{email:$('osemUser').value.trim(),password:$('osemPw').value});if(!r.token)throw new Error('unexpected answer');osemToken=r.token;$('osemPw').value='';msg.textContent='';
+  $('osemName').value=osem.name;$('osemInt').value=Math.round(osem.intervalSec/60);const l=osem.location;$('osemLocBox').hidden=!!l;
+  table($('osemSensors'),['Title','Unit','Sensor'],osem.sensors.map(s=>[s.title,s.unit,s.sensorType]));
+  $('osemState').textContent='Signed in.'+(l?' Location from the configuration: '+l.lat+', '+l.lon+(l.height!=null?', '+l.height+' m above ground':'')+'.':'');osemShow('osemNew');}
+ catch(x){show(msg,{ok:false,error:x.answered?x.message:'the openSenseMap does not answer. Is this device connected to the internet?'});}b.disabled=false;};
+// "51.96, 7.62", also with decimal commas: "51,96 7,62"
+function parseLoc(t){const n='(-?\\d+(?:[.,]\\d+)?)',m=t.match(new RegExp('^\\s*'+n+'(?:\\s*[;,]\\s*|\\s+)'+n+'\\s*$'));if(!m)return null;
+ const lat=+m[1].replace(',','.'),lon=+m[2].replace(',','.');return Math.abs(lat)<=90&&Math.abs(lon)<=180?{lat,lon}:null;}
+$('osemNew').onsubmit=async e=>{e.preventDefault();const msg=$('osemMsg'),b=$('osemCreate'),bad=t=>show(msg,{ok:false,error:t});
+ const name=$('osemName').value.trim(),min=+$('osemInt').value;let loc=osem.location,typed=null;
+ if(!name||new TextEncoder().encode(name).length>31){bad('the name must have 1 to 31 characters (umlauts count twice)');return;}
+ if(!Number.isInteger(min)||min<1||min>1440){bad('enter 1 to 1440 minutes');return;}
+ if(!loc){typed=parseLoc($('osemLoc').value);if(!typed){bad('enter the location as latitude, longitude');return;}
+  const h=$('osemHeight').value.trim().replace(',','.');if(h){if(!isFinite(h)||Math.abs(+h)>1000){bad('the height is not a valid number');return;}typed.height=+h;}loc=typed;}
+ b.disabled=true;msg.className='msg';msg.textContent='Creating the box…';
+ try{const now=await api('/api/osem');  // the station must be reachable and unchanged before a box is created
+  if(!now.ok||now.registered||JSON.stringify(now.sensors)!==JSON.stringify(osem.sensors)){bad(now.ok?'the settings of the station changed. Reload this page':now.error);b.disabled=false;return;}}
+ catch(x){bad('no answer from the station, nothing was created');b.disabled=false;return;}
+ let box;try{const location={lat:loc.lat,lng:loc.lon};if(loc.height!=null)location.height=loc.height;
+  box=await osemApi('/boxes',{name,exposure:$('osemExp').value,location,sensors:osem.sensors.map(s=>({title:s.title,unit:s.unit,sensorType:s.sensorType}))});}
+ catch(x){bad(x.answered?x.message:'no answer from the openSenseMap. Check in your account whether the box was created before you try again');b.disabled=false;return;}
+ b.disabled=false;osemToken='';const ids=osem.sensors.map(s=>(box.sensors||[]).find(x=>x.title===s.title));
+ if(!box._id||!box.access_token||ids.some(x=>!x||!x._id)){bad('the box was created, but the answer of the openSenseMap is incomplete. Delete the box in your account and try again');osemShow('');return;}
+ osemCreated={boxId:box._id,token:box.access_token,name,intervalSec:min*60,sensors:osem.sensors.map((s,i)=>({slot:s.slot,phenomenon:s.phenomenon,id:ids[i]._id}))};
+ if(typed)osemCreated.location=typed;await saveOsem();};
+async function saveOsem(){const msg=$('osemMsg');let r;osemShow('');$('osemState').textContent='The box was created. ';$('osemState').appendChild(osemLink(osemCreated.boxId));
+ msg.className='msg';msg.textContent='Saving on the station…';
+ try{r=await api('/api/osem',osemCreated);}catch(x){r={ok:false,error:'no answer from the station'};}
+ if(!r.ok){show(msg,{ok:false,error:r.error+'. Keep this page open and save again, otherwise the new box stays without data'});osemShow('osemRetry');return;}
+ osemCreated=null;msg.className='msg ok';await restart(msg,'Saved. The station restarts and uploads its values from now on; the first ones arrive after one interval.');}
+$('osemRetry').onclick=saveOsem;
+$('osemForget').onclick=()=>ask($('osemMsg'),'Stop uploading? The box and its data stay on the openSenseMap; delete them in your account if you want. To connect again, a new box is created.','Yes, disconnect',async()=>{
+ const r=await api('/api/osem/forget',{});if(!r.ok){show($('osemMsg'),r);return;}await restart($('osemMsg'),'Disconnected. The station restarts.');});
 let uploading=false;  // the box serves one connection at a time: no polling during an upload
 $('dlBefore').onclick=()=>{const name=($('title').textContent||'sensebox').replace(/[^\w.-]+/g,'_');
  saveText(name+(live?'-log.txt':'-log-before-service-mode.txt'),'# '+$('title').textContent+(live?', log of '+new Date().toLocaleString():', log saved before service mode ('+$('savedWhen').textContent+')')+'\n'+fmtLog(logBefore)+'\n');};
 // In the user's WiFi only the status is open to everybody; the rest asks for the password, so it
 // is loaded when its card is opened.
-const loaders={wifiCard:loadWifi,settingsCard:loadConfig,logCard:loadLog};
+const loaders={wifiCard:loadWifi,osemCard:loadOsem,settingsCard:loadConfig,logCard:loadLog};
 loadStatus().then(()=>{if(live)$('statusCard').open=true;
  for(const id in loaders){if(ownWifi)loaders[id]();$(id).ontoggle=()=>{if($(id).open&&!ownWifi)loaders[id]();};}});
 let ticks=0;

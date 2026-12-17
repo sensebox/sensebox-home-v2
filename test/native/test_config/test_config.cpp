@@ -277,6 +277,7 @@ void test_example_configs_decode() {
       {"config/olpe-template.json", 2, 6},
       {"config/examples/hdc1080-compact.json", 1, 2},
       {"config/examples/hdc1080-rg15-compact.json", 2, 4},
+      {"config/examples/hdc1080-wifi-osem.json", 1, 0},
   };
   for (const Example& e : examples) {
     setDefaults(g_cfg);
@@ -334,6 +335,24 @@ void test_wifi_settings() {
   expectRejected("{\"schemaVersion\":1,\"wifi\":{\"password\":\"geheim123\"}}", "wifi");
 }
 
+void test_opensensemap_uplink() {
+  const char* json = "{\"schemaVersion\":1,\"uplinks\":[{\"type\":\"opensensemap\",\"intervalSec\":300}]}";
+  DecodeResult r = decode(json, strlen(json), g_cfg);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+  TEST_ASSERT_FALSE(g_cfg.hasLoRaWan());  // WiFi stays on
+  char out[4096];
+  const size_t len = encode(g_cfg, out, sizeof(out));
+  setDefaults(g_cfg2);
+  r = decode(out, len, g_cfg2);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+  TEST_ASSERT_NOT_NULL(g_cfg2.osem());
+  TEST_ASSERT_EQUAL_UINT32(300, g_cfg2.osem()->intervalSec);
+
+  expectRejected("{\"schemaVersion\":1,\"uplinks\":[{\"type\":\"opensensemap\",\"intervalSec\":10}]}", "intervalSec");
+  expectRejected("{\"schemaVersion\":1,\"uplinks\":[{\"type\":\"opensensemap\"},{\"type\":\"opensensemap\"}]}", "only one");
+  expectRejected("{\"schemaVersion\":1,\"uplinks\":[{\"type\":\"opensensemap\"},{\"type\":\"lorawan-cayenne\"}]}", "WiFi");
+}
+
 void test_removed_sd_switch_is_rejected() {
   const char* json = "{\"schemaVersion\":1,\"storage\":{\"sd\":\"auto\"}}";
   const DecodeResult r = decode(json, strlen(json), g_cfg);
@@ -351,6 +370,7 @@ int main() {
   RUN_TEST(test_migration_errors);
   RUN_TEST(test_decode_uses_migrations);
   RUN_TEST(test_wifi_settings);
+  RUN_TEST(test_opensensemap_uplink);
   RUN_TEST(test_removed_sd_switch_is_rejected);
   RUN_TEST(test_service_settings_default_and_roundtrip);
   RUN_TEST(test_readme_examples_decode);

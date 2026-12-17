@@ -27,4 +27,21 @@ Field fieldFromPath(const char* group, const char* key);
 // hex digits, MSB first, as the TTN console shows them.
 bool setField(StationConfig& cfg, Field field, const char* value, char* err, size_t errLen);
 
+// Installation site from the free-form deployment block ("lat", "lon", "heightAboveGround").
+struct Location {
+  double lat = 0.0;
+  double lon = 0.0;
+  float height = 0.0f;  // above ground, m
+  bool hasHeight = false;
+};
+bool isValidLocation(const Location& loc);
+// False if the config has no (valid) location.
+bool getLocation(const StationConfig& cfg, Location& out);
+// Keeps the other deployment entries. False if the block would get too large.
+bool setLocation(StationConfig& cfg, const Location& loc);
+
+// Adds the openSenseMap uplink, or changes its interval. On failure `cfg` is unchanged.
+bool enableOsem(StationConfig& cfg, uint32_t intervalSec, char* err, size_t errLen);
+void removeOsem(StationConfig& cfg);
+
 }  // namespace config

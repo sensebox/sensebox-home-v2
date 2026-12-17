@@ -104,6 +104,43 @@ bool setField(const char* group, const char* key, const char* value, const confi
   return true;
 }
 
+bool loadStoredConfig(const config::StationConfig& running, config::StationConfig& out, char* err, size_t errLen) {
+  auto json = sysinfo::makeTempBuffer(kJsonCap);
+  if (!json) {
+    snprintf(err, errLen, "out of memory");
+    return false;
+  }
+  const size_t len = persist::loadConfigJson(json.get(), kJsonCap);
+  if (len == 0) {
+    out = running;
+    return true;
+  }
+  const config::DecodeResult r = config::decode(json.get(), len, out);
+  if (!r.ok) snprintf(err, errLen, "stored config is invalid (%s); store a complete config first", r.error);
+  return r.ok;
+}
+
+bool setOsem(const OsemSettings& settings, const config::StationConfig& running, char* err, size_t errLen) {
+  auto s = makeScratch(err, errLen);
+  if (!s || !loadStored(*s, running, err, errLen)) return false;
+  if (!config::setField(s->edit, config::Field::Name, settings.name, err, errLen)) return false;
+  if (!config::enableOsem(s->edit, settings.intervalSec, err, errLen)) return false;
+  if (settings.hasLocation && !config::setLocation(s->edit, settings.location)) {
+    snprintf(err, errLen, "deployment block too large for the location");
+    return false;
+  }
+  if (!store(*s, err, errLen)) return false;
+  LOGI(kTag, "openSenseMap upload configured, every %lu s", static_cast<unsigned long>(settings.intervalSec));
+  return true;
+}
+
+bool removeOsem(const config::StationConfig& running, char* err, size_t errLen) {
+  auto s = makeScratch(err, errLen);
+  if (!s || !loadStored(*s, running, err, errLen)) return false;
+  config::removeOsem(s->edit);
+  return store(*s, err, errLen);
+}
+
 bool setAppKeyHex(const char* hex, char* err, size_t errLen) {
   uint8_t key[16];
   if (hex == nullptr || !parseHex(hex, key, sizeof(key))) {

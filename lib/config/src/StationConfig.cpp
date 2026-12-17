@@ -42,6 +42,13 @@ bool StationConfig::hasLoRaWan() const {
   return false;
 }
 
+const OsemConfig* StationConfig::osem() const {
+  for (uint8_t i = 0; i < uplinkCount; ++i) {
+    if (uplinks[i].type == UplinkType::OpenSenseMap) return &uplinks[i].osem;
+  }
+  return nullptr;
+}
+
 const SensorConfig* StationConfig::sensorBySlot(uint8_t slot) const {
   for (uint8_t i = 0; i < sensorCount; ++i) {
     if (sensors[i].slot == slot) return &sensors[i];
@@ -71,6 +78,7 @@ const char* uplinkTypeName(UplinkType t) {
   switch (t) {
     case UplinkType::LoRaWanCayenne: return "lorawan-cayenne";
     case UplinkType::LoRaWanCompact: return "lorawan-compact";
+    case UplinkType::OpenSenseMap: return "opensensemap";
     case UplinkType::None: return "none";
   }
   return "none";
@@ -84,6 +92,10 @@ bool uplinkTypeFromName(const char* name, UplinkType& out) {
   }
   if (strcmp(name, "lorawan-compact") == 0) {
     out = UplinkType::LoRaWanCompact;
+    return true;
+  }
+  if (strcmp(name, "opensensemap") == 0) {
+    out = UplinkType::OpenSenseMap;
     return true;
   }
   if (strcmp(name, "none") == 0) {

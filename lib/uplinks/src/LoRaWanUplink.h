@@ -11,6 +11,7 @@
 #include "LoRaWanTransport.h"
 #include "MeasurementSink.h"
 #include "StationConfig.h"
+#include "UplinkWindow.h"
 
 // The LoRaWAN data targets (plan §6), "lorawan-cayenne" and "lorawan-compact":
 // collects measurements, builds window means every `intervalSec`, encodes them (Cayenne LPP on
@@ -29,7 +30,7 @@
 class LoRaWanUplink : public MeasurementSink {
  public:
   // Grace period after the window end for the measurement taken on the boundary.
-  static constexpr uint32_t kCloseDelayMs = 5000;
+  static constexpr uint32_t kCloseDelayMs = UplinkWindow::kCloseDelayMs;
   // Upper bound of the per-box send delay (also capped at a quarter of the interval).
   static constexpr uint32_t kMaxSendDelayMs = 120000;
 
@@ -71,8 +72,6 @@ class LoRaWanUplink : public MeasurementSink {
   };
 
   bool timeSyncDue() const;
-  bool onGrid() const;
-  void alignWindow(uint32_t nowMs, bool mergeShort);
   void closeWindow(uint32_t nowMs);
   size_t encodeFrame(uint32_t ts, bool utc, uint8_t* out, size_t cap);
   void sendPending();
@@ -88,9 +87,7 @@ class LoRaWanUplink : public MeasurementSink {
 
   Aggregator aggregator_;
   WindowCollector window_;
-  uint32_t windowEndMs_ = 0;   // when the current window is closed (incl. kCloseDelayMs on the grid)
-  uint32_t windowEndUtc_ = 0;  // UTC end of the current window, 0 = not on the grid
-  uint32_t gridSync_ = 0;      // Clock::syncCount() the window was aligned to
+  UplinkWindow schedule_;
   bool started_ = false;
   uint32_t sendDelayMs_ = 0;
   uint8_t pending_[cayenne::kMaxPayload] = {};

@@ -4,6 +4,7 @@
 #include "Health.h"
 #include "LatestValues.h"
 #include "LmicTransport.h"
+#include "OsemUplink.h"
 #include "RainTotal.h"
 #include "SdStore.h"
 #include "SelfTest.h"
@@ -25,4 +26,5 @@ struct App {
   const SelfTest& selfTest;
   bool safeMode;
   bool serviceMode;  // sensors and LoRaWAN are not running; see BootMode.h
+  const OsemUplink* osem = nullptr;  // nullptr: nothing is uploaded to the openSenseMap
 };

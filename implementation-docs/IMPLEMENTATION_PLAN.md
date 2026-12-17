@@ -48,6 +48,7 @@ The plan sorts the work into an **Olpe MVP** (everything in phases 0–7) and **
 | Missing channel → 0 on OSeM | **accepted for now** | known limitation; integration fix moves to phase 8 |
 | LoRaWAN library | **MCCI LMIC** | rejoin after every boot, dedicated LMIC task (§6.0) |
 | WiFi or LoRaWAN | **one of them per station** (decision 2026-12-17) | with a LoRaWAN uplink, WiFi stays off in normal operation; §4.8.1 |
+| openSenseMap over WiFi | **browser registers, box uploads over HTTP** (decision 2026-12-17) | no RAM for TLS next to measuring; only new boxes, no linking of existing ones yet; §4.8.2 |
 | Auto-update from GitHub | **later, off by default** (decision 2026-12-17) | not part of the first WiFi version |
 
 ### 1.2 Implementation status (2026-10-13)
@@ -335,7 +336,7 @@ public:
 
 Data **target** and **transport** are separate:
 - `LoRaWanCayenneUplink` → uses `LoRaWanLink` (MCCI LMIC) + `CayenneEncoder`.
-- `OsemHttpUplink` → uses `IpConnectivity` (WiFi now, Ethernet later) + `OsemCsvEncoder` (same CSV format `sensorId,value[,timestamp]` as home v1, sent with an `Authorization` token header).
+- `OsemUplink` (`lib/osem`) → uses an `OsemTransport` (WiFi: `OsemHttpTransport` in `lib/net`; Ethernet later), CSV `sensorId,value[,timestamp]` with an `Authorization` token header (§4.8.2).
 - `NoUplink`: an explicitly valid configuration (**SD-only station**).
 
 **Answer to the open question "what if no connection is configured?":** that is a valid state. The station measures and stores on its SD card (always present). The status LED and web UI show "no data target configured". There is no hidden default target.
@@ -435,7 +436,15 @@ Modelled on the luftdaten.info/sensor.community devices.
 - **Credentials:** one NVS secret (name + password together), not part of the config.
 - **Heap, measured 2026-12-17** (WiFi, web page, SD card, AM2315C + SPS30 + RG-15): 7 KB free and no page with the framework's TinyUSB; **38 KB free** with our own console-only build (`scripts/tinyusb.py`, saves 29 KB of static RAM), down to 18 KB while the page is loaded, 37 KB afterwards. Still open: several clients at once and a run over days.
 - **Tried and dropped:** fewer WiFi buffers (the Arduino library already uses 4 static RX and dynamic TX buffers; `cache_tx_buf_num = 0` broke the WPA2 login) and `custom_sdkconfig` (the framework rebuild failed, its generated configuration had no TinyUSB settings, so the USB console would be lost, and it changes the PlatformIO package shared by all projects). 512-byte FAT sectors (~10 KB) would need that rebuild.
-- Uploading to the openSenseMap over WiFi is not implemented.
+
+#### 4.8.2 openSenseMap over WiFi (2026-12-17; host-tested, not yet run on hardware)
+- **Registration in the browser:** the settings page signs in at `https://api.opensensemap.org` and creates the box itself (the API allows every origin). The box gets only box ID, sensor IDs and the box's token (`POST /api/osem`), so it needs no TLS and never sees the password. Not possible in the access point (no internet there).
+- **Stored** as one NVS secret `osem` (`osem::Registration`); interval and location are in the config (`uplinks[].type = "opensensemap"`, `deployment.lat/lon/heightAboveGround`).
+- **Upload:** `POST http://ingress.opensensemap.org/boxes/<id>/data`, CSV with the window end as timestamp. This host accepts plain HTTP, `api.opensensemap.org` redirects to HTTPS. The token is sent without `Bearer` (the server compares the whole header).
+- **API findings** (docs, source and test requests): `access_token` is in the answer to `POST /boxes` but not in the documentation; `model` is ignored if `sensors` are given; a deleted box is answered with 500 and "Device not found"; a measurement sent twice with the same timestamp doesn't create a duplicate.
+- **`OsemUplink`** shares the window logic with LoRaWAN (`UplinkWindow`). Retry with backoff (15 s to 5 min) until the next window ends, then dropped. 3xx/4xx: not repeated, health `ERROR`. No catch-up from the SD card yet, although the API would allow it.
+- **`OsemHttpTransport`** is non-blocking (asynchronous DNS and socket, 10 s limit) and runs in the main loop. The request buffer (≤ 1.9 KB) exists only during an upload and takes the response too. Below 16 KB free heap the upload waits.
+- **RAM:** +40 bytes static, ~1 KB heap permanently on registered stations. Heap during an upload with a page open: to be measured.
 
 ### 4.9 OTA with rollback and compatibility check
 - **Path for Olpe:** upload through the service-mode web UI. OTA over LoRaWAN is not realistic with the bandwidth and duty cycle. Remote OTA over WiFi (pull from a release server) is phase 8.
@@ -807,7 +816,7 @@ Every phase ends with something running on real hardware. Phases 0–7 make up t
 - **Exit:** release v2.0.0 signed and flashed onto the Olpe boxes.
 
 ### Phase 8+: After Olpe (in rough priority order)
-1. WiFi STA + `OsemHttpUplink` (HTTPS, CSV with timestamps, batch catch-up), NTP. This replaces the `homev2_wifi` / `home_wifi_feinstaub` templates.
+1. WiFi STA, openSenseMap upload and NTP are done (§4.8.1, §4.8.2). Open: catch-up from the SD card, linking an existing box, updating the box when sensors change. This replaces the `homev2_wifi` / `home_wifi_feinstaub` templates.
 2. WebSocket live values in the UI
 3. More sensor drivers (BMP280/DPS310, TSL45315/LTR329, VEML6070, SCD30, SMT50, sound level, wind), ported from `old/` as drivers. Done: RG-15 (`lib/rg15`, own non-blocking driver because the senseBox library blocks for up to ~7.5 s without an answer)
 4. Remote OTA over WiFi (signed release manifest)

@@ -5,6 +5,7 @@ Ready-made configs for common station setups. All fields are described in the ma
 | File | Sensors | Upload |
 |---|---|---|
 | [hdc1080.json](hdc1080.json) | HDC1080 | none, measures only (WiFi off) |
+| [hdc1080-wifi-osem.json](hdc1080-wifi-osem.json) | HDC1080 | openSenseMap over WiFi, with location. Uploads start once the box is created with the form on the [web page](../../README.md#opensensemap-over-wifi) |
 | [hdc1080-lorawan.json](hdc1080-lorawan.json) | HDC1080 | LoRaWAN, ch 1 temperature, ch 2 humidity |
 | [hdc1080-compact.json](hdc1080-compact.json) | HDC1080 | LoRaWAN **compact** (port 2, 7 bytes with timestamp): temperature, humidity. TTN formatter [tools/ttn-uplink-formatter-hdc1080.js](../../tools/ttn-uplink-formatter-hdc1080.js), console template [../hdc1080-compact-console.txt](../hdc1080-compact-console.txt) |
 | [hdc1080-rg15-compact.json](hdc1080-rg15-compact.json) | HDC1080, RG-15 | LoRaWAN **compact** (port 2, 11 bytes with timestamp): temperature, humidity, rain amount, rain intensity. Get the matching TTN formatter from the config generator, or adapt `LAYOUT` in [tools/ttn-uplink-formatter.js](../../tools/ttn-uplink-formatter.js) |

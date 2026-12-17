@@ -103,6 +103,38 @@ void test_edited_config_survives_roundtrip() {
   TEST_ASSERT_EQUAL(6, back.uplinks[0].lorawan.channelCount);
 }
 
+void test_location() {
+  Location loc;
+  strcpy(g_cfg.deploymentJson, "{}");
+  TEST_ASSERT_FALSE(getLocation(g_cfg, loc));
+  strcpy(g_cfg.deploymentJson, "{\"lat\":95,\"lon\":7.85}");
+  TEST_ASSERT_FALSE(getLocation(g_cfg, loc));
+  strcpy(g_cfg.deploymentJson, "{\"shield\":\"V2\"}");
+  loc.lat = 51.960712;
+  loc.lon = -7.5;
+  TEST_ASSERT_TRUE(setLocation(g_cfg, loc));
+  TEST_ASSERT_NOT_NULL(strstr(g_cfg.deploymentJson, "\"shield\":\"V2\""));
+  Location back;
+  TEST_ASSERT_TRUE(getLocation(g_cfg, back));
+  TEST_ASSERT_TRUE(back.lat > 51.96071 && back.lat < 51.960714);
+  TEST_ASSERT_TRUE(back.lon == -7.5);
+  TEST_ASSERT_FALSE(back.hasHeight);
+}
+
+void test_enable_and_remove_osem() {
+  TEST_ASSERT_FALSE(enableOsem(g_cfg, 600, g_err, sizeof(g_err)));  // LoRaWAN station
+  TEST_ASSERT_NOT_NULL(strstr(g_err, "LoRaWAN"));
+  g_cfg.uplinkCount = 0;
+  TEST_ASSERT_FALSE(enableOsem(g_cfg, 5, g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(enableOsem(g_cfg, 600, g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(enableOsem(g_cfg, 300, g_err, sizeof(g_err)));  // changes the interval
+  TEST_ASSERT_EQUAL(1, g_cfg.uplinkCount);
+  TEST_ASSERT_EQUAL_UINT32(300, g_cfg.osem()->intervalSec);
+  removeOsem(g_cfg);
+  TEST_ASSERT_EQUAL(0, g_cfg.uplinkCount);
+  TEST_ASSERT_NULL(g_cfg.osem());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_field_paths);
@@ -112,5 +144,7 @@ int main() {
   RUN_TEST(test_invalid_euis_are_rejected);
   RUN_TEST(test_eui_without_lorawan_uplink);
   RUN_TEST(test_edited_config_survives_roundtrip);
+  RUN_TEST(test_location);
+  RUN_TEST(test_enable_and_remove_osem);
   return UNITY_END();
 }

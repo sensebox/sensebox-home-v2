@@ -20,6 +20,9 @@
 #include "LmicTransport.h"
 #include "LoRaWanUplink.h"
 #include "Log.h"
+#include "OsemCredentials.h"
+#include "OsemHttpTransport.h"
+#include "OsemUplink.h"
 #include "PersistentStore.h"
 #include "Pipeline.h"
 #include "SdCardFs.h"
@@ -97,6 +100,7 @@ Pipeline g_pipeline(g_config);
 SensorManager g_sensors(g_clock, g_health, g_pipeline);
 LmicTransport g_lora(g_clock, g_health);
 LoRaWanUplink* g_uplink = nullptr;  // created at setup if configured
+OsemUplink* g_osem = nullptr;       // same, WiFi stations only
 SdCardFs g_sdCard;
 SdStore g_sd(g_sdCard, g_clock, g_health);
 SinkFanout g_windowMeans;  // 10-min means of the uplink: log + SD card
@@ -197,6 +201,23 @@ void startUplinks() {
   // No LoRaWAN target: the transport never starts, so it isn't "connecting" either.
   if (g_uplink == nullptr) g_health.setStatus(g_health.add("lorawan"), ComponentStatus::Disabled);
   if (g_config.uplinkCount == 0) LOGI(kTag, "no data target configured: measuring only");
+}
+
+// WiFi stations: uploads to the box registered on the openSenseMap.
+void startOsem() {
+  const config::OsemConfig* cfg = g_config.osem();
+  if (cfg == nullptr) return;
+  if (!g_plan.wifi || !osemreg::isSet()) {
+    const char* why = g_plan.wifi ? "no box registered yet" : "no WiFi set up";
+    g_health.reportError(g_health.add("uplink:osem"), 4, why, ComponentStatus::Degraded);
+    LOGW(kTag, "openSenseMap: %s, nothing is uploaded", why);
+    return;
+  }
+  g_osem = new OsemUplink(g_config, *cfg, g_clock, g_health, *new OsemHttpTransport(g_wifi), osemreg::load);
+  g_osem->setAggregateSink(&g_windowMeans);
+  g_osem->begin(millis());
+  g_pipeline.addSink(g_osem);
+  g_app.osem = g_osem;
 }
 
 void periodicStatusLog(uint32_t nowMs) {
@@ -343,6 +364,8 @@ void startServiceMode(uint8_t failReason) {
   options.wifi = g_plan.wifi ? &g_wifi : nullptr;
   options.beforeRestart = beforeWebRestart;
   options.running = &g_config;
+  options.drivers = drivers::table();
+  options.driverCount = drivers::count();
   options.snapshot = haveSnapshot ? &snap : nullptr;
   options.deviceSerial = g_identity.serial;
   options.boardRevision = g_identity.hardware;
@@ -380,6 +403,8 @@ void startWifi() {
   options.beforeRestart = beforeWebRestart;
   options.restartBlocked = restartBlocked;
   options.running = &g_config;
+  options.drivers = drivers::table();
+  options.driverCount = drivers::count();
   options.deviceSerial = g_identity.serial;
   options.boardRevision = g_identity.hardware;
   options.apTimeoutMin = g_config.service.apTimeoutMin;
@@ -495,6 +520,7 @@ void setup() {
 
     sysinfo::breadcrumb("setup:uplinks");
     startUplinks();
+    startOsem();
     if (g_plan.wifi) startWifi();
     g_led.setMode(StatusLed::Mode::Health);
   }
@@ -528,6 +554,7 @@ void loop() {
     tickRain();
     if (g_plan.wifi) {
       tickWifi(nowMs);
+      if (g_osem != nullptr) g_osem->tick(nowMs);
       g_service.loop(nowMs);
     }
   }

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "Sensor.h"
 #include "StationConfig.h"
 #include "StatusSnapshot.h"
 #include "WifiStation.h"
@@ -41,6 +42,12 @@
 //   GET  /api/wifi          stored network name, host name, networks found before the AP started
 //   POST /api/wifi          {"ssid":"...","password":"..."}  (password write-only, "" = open)
 //   POST /api/wifi/forget   removes the stored network
+//   GET  /api/osem          openSenseMap registration (no token), location, and the sensors to create
+//   POST /api/osem          {"boxId","token","name","intervalSec","location":{"lat","lon","height"}?,
+//                           "sensors":[{"slot","phenomenon","id"}]}: stores the box that the page
+//                           created. The page signs in at the openSenseMap itself; the user's
+//                           password never reaches the box.
+//   POST /api/osem/forget   stops uploading; the box on the openSenseMap stays
 //   POST /api/maintenance   Live only: restart into Maintenance
 //   POST /api/reboot        restart into normal mode
 //   POST /api/ota           firmware update: multipart/form-data with the .bin file (any field
@@ -72,6 +79,8 @@ class ServiceMode {
     // Returns a message if the box must not restart now (update being checked), else nullptr.
     const char* (*restartBlocked)() = nullptr;
     const config::StationConfig* running = nullptr;
+    const DriverEntry* drivers = nullptr;      // what each sensor type measures
+    size_t driverCount = 0;
     const StatusSnapshot* snapshot = nullptr;  // nullptr if no valid snapshot
     const char* deviceSerial = "";             // for the SSID; MAC is used if empty
     const char* boardRevision = "";            // hardware revision, checked against OTA images

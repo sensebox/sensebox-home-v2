@@ -24,30 +24,21 @@ LoRaWanUplink::LoRaWanUplink(const config::StationConfig& station, config::Uplin
       clock_(clock),
       health_(health),
       transport_(transport),
-      healthId_(health.add("uplink:lorawan")) {
-  // Per-box send delay: FNV-1a of the DevEUI, spread over [0, min(kMaxSendDelayMs, interval / 4)).
-  uint32_t hash = 2166136261u;
-  for (const char* c = cfg_.devEui; *c != '\0'; ++c) hash = (hash ^ static_cast<uint8_t>(*c)) * 16777619u;
+      healthId_(health.add("uplink:lorawan")),
+      schedule_(clock, cfg.intervalSec) {
+  // Per-box send delay from the DevEUI, spread over [0, min(kMaxSendDelayMs, interval / 4)).
   uint32_t maxDelayMs = cfg_.intervalSec * 250u;
   if (maxDelayMs > kMaxSendDelayMs) maxDelayMs = kMaxSendDelayMs;
-  sendDelayMs_ = maxDelayMs > 0 ? hash % maxDelayMs : 0;
+  sendDelayMs_ = sendDelayFromId(cfg_.devEui, maxDelayMs);
 }
 
 void LoRaWanUplink::begin(uint32_t nowMs) {
-  const uint32_t windowSec = cfg_.intervalSec;
-  for (uint8_t i = 0; i < station_.sensorCount; ++i) {
-    const config::SensorConfig& s = station_.sensors[i];
-    const uint32_t expected = s.intervalSec > 0 ? windowSec / s.intervalSec : 0;
-    aggregator_.setExpectedSamples(s.slot, static_cast<uint16_t>(expected > 65535 ? 65535 : expected));
-  }
-  windowEndMs_ = nowMs + windowSec * 1000u;
-  windowEndUtc_ = 0;
-  gridSync_ = 0;
+  setExpectedSamples(aggregator_, station_, cfg_.intervalSec);
+  schedule_.begin(nowMs);
   pendingLen_ = 0;
   started_ = true;
-  if (onGrid()) alignWindow(nowMs, true);
   LOGI(kTag, "%s: window %lu s, %u channels, send delay %lu s", config::uplinkTypeName(type_),
-       static_cast<unsigned long>(windowSec), cfg_.channelCount, static_cast<unsigned long>(sendDelayMs_ / 1000));
+       static_cast<unsigned long>(cfg_.intervalSec), cfg_.channelCount, static_cast<unsigned long>(sendDelayMs_ / 1000));
 }
 
 void LoRaWanUplink::onMeasurement(const Measurement& m) {
@@ -61,34 +52,11 @@ bool LoRaWanUplink::timeSyncDue() const {
   return sinceSyncMs >= static_cast<uint64_t>(cfg_.timeSyncIntervalSec) * 1000u;
 }
 
-bool LoRaWanUplink::onGrid() const { return clock_.isSynced() && alignsToDay(cfg_.intervalSec); }
-
-// Lets the current window end on the next interval boundary of the UTC clock. With `mergeShort`
-// (first alignment after boot) a window that would end in less than half an interval is merged
-// into the next one, so it isn't built from a handful of samples.
-void LoRaWanUplink::alignWindow(uint32_t nowMs, bool mergeShort) {
-  const uint32_t periodMs = cfg_.intervalSec * 1000u;
-  const uint64_t utcMs = clock_.nowUtcMs();
-  uint32_t untilEndMs = msToNextMultiple(utcMs, periodMs);
-  if (mergeShort && untilEndMs < periodMs / 2) untilEndMs += periodMs;
-  windowEndUtc_ = static_cast<uint32_t>((utcMs + untilEndMs) / 1000);
-  windowEndMs_ = nowMs + untilEndMs + kCloseDelayMs;
-  gridSync_ = clock_.syncCount();
-}
-
 void LoRaWanUplink::tick(uint32_t nowMs) {
   if (!started_) return;
-  // First sync: move the open window onto the grid. A resync only corrects it by a few seconds.
-  if (onGrid() && gridSync_ != clock_.syncCount()) alignWindow(nowMs, windowEndUtc_ == 0);
-  if (timeReached(nowMs, windowEndMs_)) {
+  if (schedule_.due(nowMs)) {
     closeWindow(nowMs);
-    if (windowEndUtc_ != 0) {
-      alignWindow(nowMs, false);
-    } else {
-      windowEndMs_ += cfg_.intervalSec * 1000u;
-      // After a long stall don't fire several windows back to back.
-      if (timeReached(nowMs, windowEndMs_)) windowEndMs_ = nowMs + cfg_.intervalSec * 1000u;
-    }
+    schedule_.advance(nowMs);
   }
   if (pendingLen_ > 0 && timeReached(nowMs, sendAtMs_)) sendPending();
 }
@@ -96,7 +64,7 @@ void LoRaWanUplink::tick(uint32_t nowMs) {
 void LoRaWanUplink::closeWindow(uint32_t nowMs) {
   ++stats_.windows;
   uint16_t tsQuality = 0;
-  const uint32_t ts = windowEndUtc_ != 0 ? windowEndUtc_ : clock_.timestampNow(tsQuality);
+  const uint32_t ts = schedule_.endTimestamp(tsQuality);
   window_.reset();
   window_.forward = aggregateSink_;
   aggregator_.flush(ts, tsQuality, window_);

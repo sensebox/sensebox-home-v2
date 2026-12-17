@@ -20,8 +20,8 @@ PlatformIO isn't on PATH; use `~/.platformio/penv/bin/pio`.
 - `src/` composition root only (`main.cpp`) plus the serial console.
 - `lib/<module>/src/`: `core` (data model, logger, clock), `config`, `health`, `sensors` (interface + manager),
   `pipeline` (quality, calibration, aggregation), `uplinks` (Cayenne, airtime, uplink logic): all host-testable.
-  Also host-testable: `rg15` (rain gauge driver behind `Rg15Port`), `netutil` (captive DNS answers, WiFi connection logic, network names), the snapshot in `health`, `storage` (SD history/log files and janitor, behind the `FileSystem` interface), `ota` (image checks, image marker, self-test).
-  Device-only: `board`, `drivers`, `system` (NVS, reset info, watchdog, boot mode, config editing), `lorawan` (LMIC), `service` (AP, web server, REST API), `net` (WiFi station, mDNS, NTP), `sdcard` (SD card `FileSystem`), `updater` (OTA flash writing, rollback state); these are in `lib_ignore` of the `native` env.
+  Also host-testable: `rg15` (rain gauge driver behind `Rg15Port`), `netutil` (captive DNS answers, WiFi connection logic, network names), `osem` (openSenseMap registration, request and upload logic), the snapshot in `health`, `storage` (SD history/log files and janitor, behind the `FileSystem` interface), `ota` (image checks, image marker, self-test).
+  Device-only: `board`, `drivers`, `system` (NVS, reset info, watchdog, boot mode, config editing), `lorawan` (LMIC), `service` (AP, web server, REST API), `net` (WiFi station, mDNS, NTP, openSenseMap HTTP transport), `sdcard` (SD card `FileSystem`), `updater` (OTA flash writing, rollback state); these are in `lib_ignore` of the `native` env.
 - `variants/sensebox_home_v2/`: own board variant (see gotchas).
 - `test/native/test_*`: Unity tests, one folder per area.
 
@@ -30,13 +30,13 @@ PlatformIO isn't on PATH; use `~/.platformio/penv/bin/pio`.
 - **Module boundaries:** modules live in `lib/<module>/`. Sensor code knows nothing about uplinks, storage or transport. Uplinks see only `Measurement`s, never concrete sensors. Concrete classes are wired together only in `src/main.cpp` and the driver registry.
 - **A failure never takes down the box:** a failing sensor, SD card, radio or backend sets its status to `ERROR`, is retried with backoff, and is reported to Health. Everything else keeps running. No `while(1);` and no `ESP.restart()` as error handling (planned reboots go through the health supervisor).
 - **No unbounded waits:** every wait has a timeout, and nothing like `while (!sensor.ready())`. Drivers are state machines driven by `tick()`. Documented exception: `Adafruit_AHTX0::getEvent()` blocks ~80 ms. Keep the comment where it's called.
-- **Internal RAM is scarce, and not every MCU S2 has PSRAM.** ~35 KB static headroom; by library (map file, 2026-12-17): WiFi + lwIP ~35 KB, TinyUSB ~2 KB instead of ~31 KB because `scripts/tinyusb.py` builds it with only the serial console (sources in `third_party/tinyusb`; on a framework update they must be replaced by the version the framework uses). Don't set `cache_tx_buf_num` to 0 in `WifiMemory.cpp`: WPA2 logins then fail as "wrong password". WiFi needs ~40 KB free heap at runtime (below that, WPA2 connections fail silently). Permanent buffers: small and static (e.g. the log ring is 16 lines; the full log is on the SD card). Anything large or long-lived goes to the SD card, not into RAM. Buffers for console commands, config edits and web requests: per call with `sysinfo::makeTemp<T>()` / `makeTempBuffer(n)` (freed automatically). Check `RAM:` in the build output and the `internal heap free` value logged when service mode opens.
+- **Internal RAM is scarce, and not every MCU S2 has PSRAM.** Read "RAM budget" below before adding anything that stays in memory. Permanent buffers: small and static (e.g. the log ring is 16 lines; the full log is on the SD card). Anything large or long-lived goes to the SD card, not into RAM. Buffers for console commands, config edits and web requests: per call with `sysinfo::makeTemp<T>()` / `makeTempBuffer(n)` (freed automatically, check for `nullptr`).
 - **No heap churn on the measurement path:** use fixed-size structs, static ring buffers and `char[]`. No `String`, `std::vector`, `std::function` or `new`/`delete` after setup. ArduinoJson only for config import/export and the REST API; service-mode request handlers may use `String`/heap (the `WebServer` API needs it), the measurement path never.
 - **The main loop runs once per second** in normal and safe mode (fixed rate, `src/main.cpp`; 50 ms while BOOT is held or console input waits) and every 100 ms in service mode and on WiFi stations (HTTP/DNS are polled). Everything in it is driven by timestamps (`timeReached()`), never by counting passes; nothing may need to be polled faster than once per second. Anything time-critical gets its own task (like LMIC).
 - **LMIC is owned by its own task:** all `LMIC_*` / `os_*` calls happen in the LMIC task, and everything else communicates with it through FreeRTOS queues.
 - **Time:** UTC internally (epoch seconds). Timezones only for display. Values recorded before the first time sync are flagged `Q_TIME_UNSYNCED`.
 - **Raw values are never overwritten:** calibration produces a separate `Corrected` value, and aggregation a separate `Aggregated` value. Quality checks *flag* values, they don't drop them.
-- **Config:** a versioned JSON document (`schemaVersion`, currently 1) in NVS with migration steps (`lib/config/src/ConfigMigrator.cpp`). Until the first release the schema is changed in place, without migration steps (decision 2026-10-15: not live yet). After that, a schema change = bump `kSchemaVersion`, add a step and a fixture test. Never delete an old config; migrate it. Secrets (LoRaWAN AppKey, WiFi name + password, later OSeM token) live in a separate NVS namespace, are write-only over the API, and never appear in exports, logs, diagnostic reports or on the SD card.
+- **Config:** a versioned JSON document (`schemaVersion`, currently 1) in NVS with migration steps (`lib/config/src/ConfigMigrator.cpp`). Until the first release the schema is changed in place, without migration steps (decision 2026-10-15: not live yet). After that, a schema change = bump `kSchemaVersion`, add a step and a fixture test. Never delete an old config; migrate it. Secrets (LoRaWAN AppKey, WiFi name + password, openSenseMap token) live in a separate NVS namespace, are write-only over the API, and never appear in exports, logs, diagnostic reports or on the SD card.
 - **Logging:** use the logger macros with module tags (`LOGE/LOGW/LOGI/LOGD("sps30", ...)`), never bare `Serial.print`.
 
 When adding a feature, check it against these five questions:
@@ -45,6 +45,38 @@ When adding a feature, check it against these five questions:
 3. What happens if it fails? (the rest keeps running)
 4. Does the setting survive an update? (it must)
 5. Can the user see the error in the web UI? (they must)
+
+## RAM budget
+As of 2026-12-17. Update the numbers when you measure new ones; details and history are in the plan, §4.8.1.
+
+**What is free** (WiFi station with web page, SD card, AM2315C + SPS30 + RG-15; `status` on the box):
+
+| Situation | Free heap |
+|---|---|
+| Measuring, WiFi connected | ~37 KB (largest block ~28 KB) |
+| Lowest value while a page is loading | 18–20 KB |
+| For comparison: with the framework's TinyUSB | 7–8 KB, web page no longer loads |
+
+- **The lowest value counts, not the 37 KB.** `/api/status` is refused below 18 KB free heap (`kMinHeapLive`), `/api/values` below 10 KB (`kMinHeapValues`, both in `lib/service/src/ServiceMode.cpp`). So there is practically no reserve: a new feature that permanently takes more than 1–2 KB on WiFi stations needs savings elsewhere first. Don't lower the limits to make it fit.
+- **Not measured yet:** an openSenseMap upload while a page loads (~2 KB buffer plus a socket), several browsers at once, a run over days, and LoRaWAN stations and service mode with the current build.
+
+**How to read the numbers**
+- `RAM: 20 %` in the build output is misleading: it compares with 320 KB, but static data and code in internal RAM share 168 KB. Static data is 65.5 KB, code in RAM 70 KB, so ~34 KB are left before linking fails.
+- Those 34 KB are not extra memory. Every static byte is missing from the heap at runtime.
+- What takes static RAM: look in the linker map file (`-Wl,-Map=...`), don't guess. WiFi + lwIP take ~35 KB, our TinyUSB ~2 KB.
+- WiFi needs another ~40 KB of heap when it starts. With too little, WPA2 logins fail without a useful error, so a "wrong password" can be a memory problem.
+
+**Don't undo or repeat**
+- `scripts/tinyusb.py` builds TinyUSB with only the serial console (`third_party/tinyusb`) and saves 29 KB. The sources must match the framework's TinyUSB version, so replace them on a framework update. The library must be linked directly before `-larduino_tinyusb`, otherwise the large one is used again without any error; a jump of ~29 KB in `RAM:` shows it.
+- `cache_tx_buf_num = 0` in `src/WifiMemory.cpp` breaks WPA2 logins ("wrong password"). The buffer limits that are there stay: without them a firmware upload used up the heap.
+- `custom_sdkconfig` (framework rebuild): the build failed, the generated config lacked the TinyUSB settings (no USB console), and it changes the PlatformIO package all projects share.
+- WiFi and LoRaWAN in the same boot: not enough RAM.
+- HTTPS next to measuring: the framework's TLS buffers are fixed at 2 × 16 KB, which doesn't fit. Auto-update needs its own boot mode; the openSenseMap upload therefore uses plain HTTP, and the browser does the sign-in (plan §4.8.2).
+
+**After every change that costs RAM**
+1. Compare `RAM:` of `pio run -e mcu_s2` with the value before (65588 bytes).
+2. On the box: open `sensebox.local` and `wetter.local`, then compare `heap: free / min / largest block` in `status` with the table. `min` is the lowest value since boot.
+3. Lost characters in the console output usually mean that two serial monitors are reading the port, not a firmware bug.
 
 ## Hardware facts and gotchas
 - **Sensor I2C** is QWIIC on SDA 39 / SCL 40, at 100 kHz (the SPS30 limit). AM2315C is at `0x38`, SPS30 at `0x69`.
@@ -58,6 +90,7 @@ When adding a feature, check it against these five questions:
 - **OTA:** every image must contain the marker from `lib/ota/src/ImageMarker.cpp` (it must stay referenced at runtime, or the linker drops it) and override the core's `verifyRollbackLater()` with `extern "C"`. `scripts/check_image.py` fails the build otherwise. Overrides of Arduino core hooks always need `extern "C"`.
 - **Bootloader:** app rollback is enabled in the framework's bootloader (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`), task WDT 5 s, core dump to flash.
 - **Cayenne/openSenseMap:** the openSenseMap reads TTN's decoded payload (the TTN formatter must be set to CayenneLPP) and stamps values with the gateway receive time. So there is no LoRa backlog catch-up. A missing channel is stored as 0 on the openSenseMap (accepted for now). PM is sent as `analog_in`, clamped at 327.67. The Olpe boxes use `lorawan-compact` instead (port 2, timestamp + values in `channels` order, `lib/uplinks/src/CompactEncoder.h`); its TTN formatter is `tools/ttn-uplink-formatter.js`. **Encoder and formatter must stay in sync; a layout change gets a new port.**
+- **openSenseMap over WiFi:** the user's browser signs in and creates the box; the password must never be sent to the box. Uploads go to `http://ingress.opensensemap.org` with the bare token (no `Bearer`). Details and API quirks: plan §4.8.2.
 - **UTC grid:** once the clock is synced, sensor measurements and uplink windows follow the UTC clock (`alignsToDay()`, `msToNextMultiple()` in `Scheduling.h`; they re-align on `Clock::syncCount()` changes). Uplinks send with a per-box delay so a deployment doesn't transmit in the same second.
 
 ## Code style

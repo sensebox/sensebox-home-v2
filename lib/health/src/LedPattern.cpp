@@ -29,6 +29,9 @@ LedSignals fromHealth(const HealthRegistry& health) {
     } else if (strcmp(h.name, "wifi") == 0) {
       // Same scheme: Degraded without an error = still connecting for the first time.
       if (h.status == ComponentStatus::Degraded) (h.errorCount > 0 ? out.connectFailed : out.settingUp) = true;
+    } else if (strcmp(h.name, "uplink:osem") == 0) {
+      // The openSenseMap refuses the box. Other problems (no WiFi, server down) are temporary.
+      if (h.status == ComponentStatus::Error) out.connectFailed = true;
     } else if (startsWith(h.name, "sensor")) {
       // A sensor stays Unknown until its first reading.
       if (h.status == ComponentStatus::Error) out.sensorFailed = true;
@@ -36,7 +39,7 @@ LedSignals fromHealth(const HealthRegistry& health) {
     } else if (strcmp(h.name, "sd") == 0) {
       if (h.status == ComponentStatus::Error) out.storageFailed = true;
     }
-    // "uplink:*" is left out: its problems are covered by the transport and the sensors.
+    // "uplink:lorawan" is left out: its problems are covered by the transport and the sensors.
   }
   return out;
 }

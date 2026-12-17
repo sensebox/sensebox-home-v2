@@ -105,7 +105,7 @@ Notes:
 |---|---|
 | 🟢 - green | running normal operation |
 | ⚪ - blink white | starting... (connecting, setting up sensors) |
-| 🟡 - blink yellow | couldn't connect |
+| 🟡 - blink yellow | couldn't connect, or the openSenseMap refuses the uploads |
 | 🔴 - blink red | couldn't start or read one or more sensors |
 | 🟣 - blink purple | couldn't read/write the SD card  |
 | 🔴 - red | critical error, normal operation is halted: the stored config was rejected, or [safe mode](#safe-mode) |
@@ -121,7 +121,7 @@ If the box crashes (panic, watchdog, brownout) more than 5 times in a row withou
 
 ## WiFi
 
-A station uses **either WiFi or LoRaWAN**. With a LoRaWAN uplink in the config, WiFi stays off during normal operation. Measurements are not sent over WiFi yet; a WiFi station records to its SD card and shows its values on its web page.
+A station uses **either WiFi or LoRaWAN**. With a LoRaWAN uplink in the config, WiFi stays off during normal operation. A WiFi station records to its SD card, shows its values on its web page and can upload them to the [openSenseMap](#opensensemap-over-wifi).
 
 **Setting it up:**
 1. A box without WiFi and LoRaWAN opens its own network `senseBox-…` and keeps it open. Join it with the password `123sensebox`. The web page opens by itself, otherwise go to `http://192.168.4.1/`.
@@ -145,6 +145,22 @@ On the serial console: `wifi <name> <password>`, then `reboot`.
 **Weather page:** `http://wetter.local/` shows all measured values as a dashboard (in German, also for phones), refreshed every 10 seconds. It is open to everybody in the network and has no settings. The same page is always at `http://sensebox.local/wetter`; use that if there are several boxes in the network, because only one can have the name `wetter.local`. Values that failed a quality check are marked as implausible, and a sensor without a value yet shows what it is doing (e.g. warming up). For rain it shows the intensity and the sum of the last 24 hours. The box saves this sum regularly, so it survives restarts and power cuts (up to an hour of it can be missing after a power cut, 15 minutes while it rains); rain that falls while the box is off is not counted.
 
 The clock is set over the internet (NTP) after connecting.
+
+### openSenseMap over WiFi
+
+1. Set up the WiFi and the sensors, then open `http://sensebox.local/` and the card **openSenseMap**.
+2. Sign in with your openSenseMap account.
+3. Check name, indoor/outdoor and interval. The location is asked only if the config has none under `deployment`.
+4. Press **Create box and start uploading**. The box is created with the configured sensors, the station stores its IDs and restarts. The first values arrive after one interval.
+
+Good to know:
+- **Your password never reaches the station.** The web page in your browser signs in directly at the openSenseMap (HTTPS). The station stores only the box ID, the sensor IDs and the access token of this one box. That is why the form needs a browser with internet access and doesn't work in the station's own access point.
+- **Uploads use plain HTTP**, because encryption doesn't fit into the RAM next to measuring. Somebody who can read the network traffic could see the access token and send false values for this box, but can't get into your account.
+- Each upload contains the average of every value (rain: the sum) with the time of the window end. A failed upload is repeated until the next window ends; after that the values are only on the SD card. A sensor without valid values is left out.
+- **A sensor added later** is not uploaded; the card lists such values. Disconnect and create a new box to include it.
+- **Storing a complete config** without the `opensensemap` uplink (`config-set <json>` or the JSON editor) stops the uploads, and the card says so. Add `{"type":"opensensemap","intervalSec":600}` to `uplinks` again to continue.
+- **Disconnect** stops the uploads. The box and its data stay on the openSenseMap.
+- Problems are shown in the card and under **Status** as `uplink:osem`.
 
 ## Service mode
 
@@ -201,6 +217,9 @@ The web page uses a small REST API, which tools can use too:
 | `GET /api/wifi` | stored network name (never the password), host name, networks found |
 | `POST /api/wifi` | `{"ssid": "…", "password": "…"}` (empty password = open network) |
 | `POST /api/wifi/forget` | remove the stored network |
+| `GET /api/osem` | openSenseMap registration (box ID, never the token), location, and the sensors a new box gets |
+| `POST /api/osem` | store a box created on the openSenseMap: `boxId`, `token`, `name`, `intervalSec`, `sensors` (`slot`, `phenomenon`, `id`), optional `location` (`lat`, `lon`, `height`) |
+| `POST /api/osem/forget` | stop uploading and remove the registration |
 | `POST /api/maintenance` | only while measuring: restart into maintenance mode |
 | `GET /api/config` | stored config (no secrets), whether the AppKey is set, whether a restart is pending |
 | `POST /api/config` | store a complete config (JSON body) |
@@ -292,7 +311,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | `storage` | no | [SD card](#sd-card) settings. |
 | `service` | no | [Service mode](#service-mode) settings. |
 | `wifi` | no | [WiFi](#wifi) settings. |
-| `deployment` | no | Free JSON object for installation metadata (location, mounting height, shield, …), max. 511 characters. Stored and exported, not interpreted by the firmware. |
+| `deployment` | no | Free JSON object for installation metadata (location, mounting height, shield, …), max. 511 characters. Stored and exported. `lat`, `lon` (degrees) and `heightAboveGround` (m) are used as the location of a new [openSenseMap](#opensensemap-over-wifi) box. |
 
 ### `station`
 
@@ -338,6 +357,8 @@ The **RG-15** is connected to the UART port (TX 43, RX 44) with its adapter boar
 | `rain_intensity` | mm/h |
 
 ### `uplinks[]`
+
+`opensensemap` uploads averages over WiFi. Its only other field is `intervalSec` (default `600`, `60`–`86400`). The form on the web page adds it, see [openSenseMap over WiFi](#opensensemap-over-wifi). It can't be combined with LoRaWAN.
 
 Two types send averages over LoRaWAN (TTN). They differ only in the frame format:
 

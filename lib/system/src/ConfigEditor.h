@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 
+#include "ConfigEdit.h"
 #include "StationConfig.h"
 
 // Editing the stored configuration, shared by the serial console and the service web UI.
@@ -27,6 +28,19 @@ bool setField(const char* group, const char* key, const char* value, const confi
 
 // Stores the LoRaWAN AppKey (32 hex digits, MSB first). Separators/spaces are not allowed.
 bool setAppKeyHex(const char* hex, char* err, size_t errLen);
+
+// Reads the stored config, or copies `running` if none is stored.
+bool loadStoredConfig(const config::StationConfig& running, config::StationConfig& out, char* err, size_t errLen);
+
+// What the openSenseMap form sets in the config. Ids and token are stored separately (osemreg).
+struct OsemSettings {
+  const char* name = "";
+  uint32_t intervalSec = 600;
+  bool hasLocation = false;  // false: keep the stored one
+  config::Location location;
+};
+bool setOsem(const OsemSettings& settings, const config::StationConfig& running, char* err, size_t errLen);
+bool removeOsem(const config::StationConfig& running, char* err, size_t errLen);
 
 // Writes the stored config as JSON to `buf` (secrets are never part of it). Sets `differs` to true
 // if it is not the config that is running. Returns the length, 0 on error.

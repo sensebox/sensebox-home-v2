@@ -80,7 +80,9 @@ struct LppChannel {
 // lorawan-cayenne: Cayenne LPP on port 1, decodable by TTN's built-in formatter.
 // lorawan-compact: fixed layout (window end time + values in `channels` order, no channel/type
 // bytes) on port 2; needs the TTN formatter from tools/ttn-uplink-formatter.js.
-enum class UplinkType : uint8_t { None = 0, LoRaWanCayenne, LoRaWanCompact };
+// opensensemap: window means over WiFi to the box registered on the openSenseMap. Its ids and
+// token are a secret (osemreg), not part of the config. Not together with LoRaWAN (WiFi is off then).
+enum class UplinkType : uint8_t { None = 0, LoRaWanCayenne, LoRaWanCompact, OpenSenseMap };
 
 const char* uplinkTypeName(UplinkType t);
 bool uplinkTypeFromName(const char* name, UplinkType& out);
@@ -95,8 +97,13 @@ struct LoRaWanConfig {
   uint8_t channelCount = 0;
 };
 
+struct OsemConfig {
+  uint32_t intervalSec = 600;
+};
+
 struct UplinkConfig {
   UplinkType type = UplinkType::None;
+  OsemConfig osem;
   LoRaWanConfig lorawan;
 };
 
@@ -143,6 +150,8 @@ struct StationConfig {
 
   const SensorConfig* sensorBySlot(uint8_t slot) const;
   bool hasLoRaWan() const;
+  // The openSenseMap uplink, nullptr if none is configured.
+  const OsemConfig* osem() const;
 };
 
 // An unconfigured station: no sensors, no uplinks.

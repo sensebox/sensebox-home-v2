@@ -14,6 +14,7 @@
 #include "CaptiveDns.h"
 #include "ConfigEditor.h"
 #include "Log.h"
+#include "OsemCredentials.h"
 #include "PersistentStore.h"
 #include "SdCardFs.h"
 #include "ServicePassword.h"
@@ -411,6 +412,165 @@ void handleForgetWifi() {
   const bool ok = wificred::clear();
   if (ok) LOGI(kTag, "stored WiFi network removed");
   sendResult(ok, "could not remove the WiFi network");
+}
+
+// The openSenseMap handlers answer without the per-request response buffer, so that a config edit
+// (~9 KB of working memory) fits next to them.
+void sendOutcome(bool ok, char* err) {
+  if (ok) {
+    sendJson(200, "{\"ok\":true}", 11);
+    return;
+  }
+  for (char* c = err; *c != '\0'; ++c) {
+    if (*c == '"' || *c == '\\' || static_cast<uint8_t>(*c) < 0x20) *c = '\'';
+  }
+  sendSmallError(err);
+}
+
+struct OsemView {
+  config::StationConfig cfg;
+  osem::Registration reg;
+  osem::PlannedSensor sensors[osem::kMaxSensors];
+};
+
+void handleGetOsem() {
+  g.lastActivityMs = millis();
+  auto view = sysinfo::makeTemp<OsemView>();
+  if (!view) {
+    sendSmallError("out of memory", 503);
+    return;
+  }
+  char err[cfgedit::kErrLen];
+  if (!cfgedit::loadStoredConfig(*g.options.running, view->cfg, err, sizeof(err))) {
+    sendOutcome(false, err);
+    return;
+  }
+  const bool registered = osemreg::load(view->reg);
+  const config::OsemConfig* uplink = view->cfg.osem();
+  const size_t total =
+      osem::planSensors(view->cfg, g.options.drivers, g.options.driverCount, view->sensors, osem::kMaxSensors);
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["registered"] = registered;
+  if (registered) doc["boxId"] = view->reg.boxId;
+  doc["enabled"] = uplink != nullptr;
+  doc["intervalSec"] = uplink != nullptr ? uplink->intervalSec : config::OsemConfig{}.intervalSec;
+  doc["name"] = view->cfg.name;
+  doc["loRaWan"] = view->cfg.hasLoRaWan();  // then there is no WiFi to upload over
+  doc["maxSensors"] = osem::kMaxSensors;
+  doc["sensorTotal"] = total;
+  config::Location loc;
+  if (config::getLocation(view->cfg, loc)) {
+    JsonObject o = doc["location"].to<JsonObject>();
+    o["lat"] = loc.lat;
+    o["lon"] = loc.lon;
+    if (loc.hasHeight) o["height"] = loc.height;
+  }
+  JsonArray list = doc["sensors"].to<JsonArray>();
+  for (size_t i = 0; i < total && i < osem::kMaxSensors; ++i) {
+    const osem::PlannedSensor& s = view->sensors[i];
+    JsonObject o = list.add<JsonObject>();
+    o["slot"] = s.slot;
+    o["phenomenon"] = phenomenonName(s.phenomenon);
+    o["title"] = s.title;
+    o["unit"] = s.unit;
+    o["sensorType"] = s.sensorType;
+    o["registered"] = view->reg.sensorId(s.slot, s.phenomenon) != nullptr;
+  }
+  view.reset();
+  const size_t cap = measureJson(doc) + 1;
+  auto buf = sysinfo::makeTempBuffer(cap);
+  if (!buf || doc.overflowed()) {
+    sendSmallError("out of memory", 503);
+    return;
+  }
+  const size_t len = serializeJson(doc, buf.get(), cap);
+  sendJson(200, buf.get(), len);
+}
+
+// Checks the body of POST /api/osem and fills `reg` and `settings` (`name` is the buffer behind
+// settings.name).
+bool readOsemBody(osem::Registration& reg, cfgedit::OsemSettings& settings, char (&name)[config::kNameLen], char* err,
+                  size_t errLen) {
+  JsonDocument doc;
+  if (!g.server->hasArg("plain") || deserializeJson(doc, g.server->arg("plain")) != DeserializationError::Ok) {
+    snprintf(err, errLen, "request body must be a JSON object");
+    return false;
+  }
+  const char* boxId = doc["boxId"] | "";
+  const char* token = doc["token"] | "";
+  if (!osem::isValidId(boxId) || !osem::isValidToken(token)) {
+    snprintf(err, errLen, "box id or token missing or invalid");
+    return false;
+  }
+  osem::clear(reg);
+  strcpy(reg.boxId, boxId);
+  strcpy(reg.token, token);
+  for (JsonObjectConst s : doc["sensors"].as<JsonArrayConst>()) {
+    Phenomenon p = Phenomenon::Unknown;
+    const int slot = s["slot"] | -1;
+    if (slot < 0 || slot >= static_cast<int>(config::kMaxSensors) || !phenomenonFromName(s["phenomenon"] | "", p) ||
+        !reg.add(static_cast<uint8_t>(slot), p, s["id"] | "")) {
+      snprintf(err, errLen, "sensor list invalid");
+      return false;
+    }
+  }
+  if (reg.sensorCount == 0) {
+    snprintf(err, errLen, "sensor list empty");
+    return false;
+  }
+  const char* n = doc["name"] | "";
+  if (strlen(n) >= sizeof(name)) {
+    snprintf(err, errLen, "name longer than %u bytes", static_cast<unsigned>(sizeof(name) - 1));
+    return false;
+  }
+  strcpy(name, n);
+  settings.name = name;
+  settings.intervalSec = doc["intervalSec"] | 0u;
+  JsonObjectConst loc = doc["location"];
+  if (!loc.isNull()) {
+    settings.hasLocation = true;
+    settings.location.lat = loc["lat"] | 999.0;
+    settings.location.lon = loc["lon"] | 999.0;
+    settings.location.hasHeight = !loc["height"].isNull();
+    if (settings.location.hasHeight) settings.location.height = loc["height"] | 99999.0f;
+    if (!config::isValidLocation(settings.location)) {
+      snprintf(err, errLen, "location invalid");
+      return false;
+    }
+  }
+  return true;
+}
+
+void handlePostOsem() {
+  g.lastActivityMs = millis();
+  char err[cfgedit::kErrLen] = "out of memory";
+  bool ok = false;
+  auto reg = sysinfo::makeTemp<osem::Registration>();
+  auto before = sysinfo::makeTemp<osem::Registration>();
+  cfgedit::OsemSettings settings;
+  char name[config::kNameLen];
+  if (reg && before && readOsemBody(*reg, settings, name, err, sizeof(err))) {
+    const bool hadOne = osemreg::load(*before);
+    if (!osemreg::save(*reg)) {
+      snprintf(err, sizeof(err), "could not store the registration");
+    } else if (cfgedit::setOsem(settings, *g.options.running, err, sizeof(err))) {
+      ok = true;
+    } else if (hadOne) {
+      osemreg::save(*before);
+    } else {
+      osemreg::clear();
+    }
+  }
+  sendOutcome(ok, err);
+}
+
+void handleForgetOsem() {
+  g.lastActivityMs = millis();
+  char err[cfgedit::kErrLen] = "could not remove the registration";
+  const bool ok = cfgedit::removeOsem(*g.options.running, err, sizeof(err)) && osemreg::clear();
+  if (ok) LOGI(kTag, "openSenseMap registration removed");
+  sendOutcome(ok, err);
 }
 
 bool restartBlocked() {
@@ -826,6 +986,9 @@ bool ServiceMode::begin(const Options& options) {
   route("/api/wifi", HTTP_GET, handleGetWifi);
   route("/api/wifi", HTTP_POST, handlePostWifi);
   route("/api/wifi/forget", HTTP_POST, handleForgetWifi);
+  route("/api/osem", HTTP_GET, handleGetOsem);
+  route("/api/osem", HTTP_POST, handlePostOsem);
+  route("/api/osem/forget", HTTP_POST, handleForgetOsem);
   route("/api/maintenance", HTTP_POST, handleMaintenance);
   route("/api/reboot", HTTP_POST, handleReboot);
   g.server->on("/api/ota", HTTP_POST, handleOtaDone, handleOtaChunk);
