@@ -19,8 +19,10 @@ const char* resetReason();
 const char* previousBreadcrumb();
 // True if the last reset was caused by a crash, watchdog or brown-out.
 bool lastResetWasAbnormal();
-// Power-on or the reset button (EN pin): the box was (re)started by a person or the power supply.
-bool lastResetWasPowerOn();
+// Like lastResetWasAbnormal(), but without the RTC watchdog: flashing over USB resets with it too.
+bool lastResetWasCrash();
+// ESP.restart(): any restart requested by the firmware.
+bool lastResetWasSoftware();
 
 // Records what the firmware is doing right now, for post-mortem analysis. Cheap; call at
 // phase changes, not in tight loops. `where` is copied (truncated to 23 chars).

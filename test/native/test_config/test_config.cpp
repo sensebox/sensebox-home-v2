@@ -289,11 +289,16 @@ void test_example_configs_decode() {
   }
 }
 
+void loadInto(const char* json) {
+  const DecodeResult r = decode(json, strlen(json), g_cfg);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+}
+
 void test_service_settings_default_and_roundtrip() {
   const char* minimal = "{\"schemaVersion\":1}";
   TEST_ASSERT_TRUE(decode(minimal, strlen(minimal), g_cfg).ok);
   TEST_ASSERT_EQUAL(60, g_cfg.service.idleExitSec);
-  TEST_ASSERT_EQUAL(90, g_cfg.service.startupWindowSec);
+  TEST_ASSERT_EQUAL(120, g_cfg.service.startupWindowSec);
 
   const char* json = "{\"schemaVersion\":1,\"service\":{\"idleExitSec\":0,\"startupWindowSec\":0}}";
   DecodeResult r = decode(json, strlen(json), g_cfg);
@@ -307,6 +312,35 @@ void test_service_settings_default_and_roundtrip() {
   TEST_ASSERT_EQUAL(0, g_cfg2.service.idleExitSec);
   TEST_ASSERT_EQUAL(0, g_cfg2.service.startupWindowSec);
   TEST_ASSERT_EQUAL(15, g_cfg2.service.apTimeoutMin);
+}
+
+void test_sd_only_switches_lorawan_off_and_keeps_it() {
+  loadInto("{\"schemaVersion\":1,\"uplinks\":[{\"type\":\"lorawan-compact\",\"devEui\":\"70B3D57ED0001234\"}]}");
+  TEST_ASSERT_FALSE(g_cfg.storage.sdOnly);
+  TEST_ASSERT_TRUE(g_cfg.loRaWanActive());
+  g_cfg.storage.sdOnly = true;
+  char out[4096];
+  const size_t len = encode(g_cfg, out, sizeof(out));
+  const DecodeResult r = decode(out, len, g_cfg2);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+  TEST_ASSERT_TRUE(g_cfg2.storage.sdOnly);
+  TEST_ASSERT_FALSE(g_cfg2.loRaWanActive());
+  TEST_ASSERT_EQUAL_STRING("70B3D57ED0001234", g_cfg2.uplinks[0].lorawan.devEui);
+  expectRejected("{\"schemaVersion\":1,\"storage\":{\"sdOnly\":1}}", "storage.sdOnly");
+}
+
+void test_location_from_deployment() {
+  loadInto("{\"schemaVersion\":1,\"deployment\":{\"lat\":51.0301,\"lon\":-7.5}}");
+  TEST_ASSERT_TRUE(g_cfg.hasLocation);
+  TEST_ASSERT_TRUE(g_cfg.lat > 51.03009 && g_cfg.lat < 51.03011);
+  TEST_ASSERT_TRUE(g_cfg.lon == -7.5);
+  // Unusable values are ignored, the config stays valid.
+  for (const char* d : {"{}", "{\"lat\":51.0}", "{\"lat\":\"51.0\",\"lon\":\"7.0\"}", "{\"lat\":91,\"lon\":7}"}) {
+    char json[128];
+    snprintf(json, sizeof(json), "{\"schemaVersion\":1,\"deployment\":%s}", d);
+    loadInto(json);
+    TEST_ASSERT_FALSE_MESSAGE(g_cfg.hasLocation, d);
+  }
 }
 
 void test_removed_sd_switch_is_rejected() {
@@ -325,6 +359,8 @@ int main() {
   RUN_TEST(test_migration_chain);
   RUN_TEST(test_migration_errors);
   RUN_TEST(test_decode_uses_migrations);
+  RUN_TEST(test_sd_only_switches_lorawan_off_and_keeps_it);
+  RUN_TEST(test_location_from_deployment);
   RUN_TEST(test_removed_sd_switch_is_rejected);
   RUN_TEST(test_service_settings_default_and_roundtrip);
   RUN_TEST(test_readme_examples_decode);

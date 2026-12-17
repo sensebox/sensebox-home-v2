@@ -15,8 +15,8 @@
 
 // Measurement history and log files on the SD card (plan §4.5, §4.5.1).
 //
-// - Every measurement (raw, corrected, 10-min means) is appended as a CSV line to /data, every
-//   log line to /logs (see StorageFormat.h for names and formats).
+// - Every measurement (raw, corrected, 10-min means) is appended as a CSV line to /data (one
+//   file per phenomenon), every log line to /logs (see StorageFormat.h for names and formats).
 // - Writes are collected in small RAM buffers and flushed every few seconds, so the main loop
 //   isn't blocked by every single SD access. Up to one flush interval can be lost on a crash.
 // - The card is a fixed part of the hardware (at least 4 GB). Not finding it, or a card that fails,
@@ -35,6 +35,9 @@ class SdStore : public MeasurementSink, public LogSink {
     config::StorageConfig storage;
     const char* firmware = "";
     const char* station = "";
+    bool hasLocation = false;  // written into the header of measurement files
+    double lat = 0.0;
+    double lon = 0.0;
     uint32_t maxDataFileBytes = 4u * 1024u * 1024u;
     uint32_t maxLogFileBytes = 1024u * 1024u;
     size_t dataBufferBytes = 2048;
@@ -57,7 +60,7 @@ class SdStore : public MeasurementSink, public LogSink {
     uint32_t writeErrors;
     bool full;
     bool smallCard;  // smaller than the 4 GB the hardware is specified with
-    char dataFile[storagefmt::kPathLen];
+    char dataFile[storagefmt::kPathLen];  // pattern: one file per phenomenon
     char logFile[storagefmt::kPathLen];
   };
 
@@ -89,8 +92,11 @@ class SdStore : public MeasurementSink, public LogSink {
   void fail(const char* what, uint32_t nowMs);
   bool flushData();
   bool flushLog();
+  bool flushPhenomenon();
+  bool writeSyncMarkers();
+  void startDataPart(Phenomenon p);
   bool ensureHeader(const char* path, int64_t& size, bool csv);
-  void rotate(bool data);
+  void rotateLog();
   void runJanitor(uint32_t nowMs);
   void copyLogRing();
   void appendLog(const char* text, size_t len);
@@ -102,7 +108,6 @@ class SdStore : public MeasurementSink, public LogSink {
   Options opt_;
   State state_ = State::Off;
   bool everMounted_ = false;
-  bool syncMarked_ = false;
   bool timeSet_ = false;
 
   char* dataBuf_ = nullptr;
@@ -112,12 +117,16 @@ class SdStore : public MeasurementSink, public LogSink {
   uint8_t logActive_ = 0;
   mutable Mutex mutex_;  // guards logBuf_/logLen_/logActive_/droppedLogLines_
 
-  char dataPath_[storagefmt::kPathLen] = {};
+  // Current file of one phenomenon. Started with the first value, so no empty files appear.
+  struct DataFile {
+    int64_t size = -1;       // -1: file doesn't exist yet (header needed)
+    uint16_t part = 0;       // 0: not started in this boot
+    bool syncMarked = false;
+  };
+  DataFile data_[static_cast<size_t>(Phenomenon::Count)];
   char logPath_[storagefmt::kPathLen] = {};
-  uint16_t dataPart_ = 0;
   uint16_t logPart_ = 0;
-  int64_t dataSize_ = -1;  // -1: file doesn't exist yet (header needed)
-  int64_t logSize_ = -1;
+  int64_t logSize_ = -1;  // -1: file doesn't exist yet (header needed)
 
   uint32_t lastFlushMs_ = 0;
   uint32_t retryAtMs_ = 0;

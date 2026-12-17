@@ -42,6 +42,7 @@ constexpr uint16_t kCommRetry = 1 << 5;       // value obtained after a bus retr
 constexpr uint16_t kTimeUnsynced = 1 << 6;    // timestamp is uptime seconds, not UTC
 constexpr uint16_t kIncompleteAgg = 1 << 7;   // aggregate built from fewer samples than expected
 constexpr uint16_t kClamped = 1 << 8;         // value clamped to fit a transport encoding
+constexpr uint16_t kTimeEstimated = 1 << 9;   // UTC continued from the last known time after a power loss
 
 // Flags that exclude a sample from aggregation.
 constexpr uint16_t kExcludeFromAggregate = kOutOfRange | kImplausible | kSpike | kStuck | kWarmup;

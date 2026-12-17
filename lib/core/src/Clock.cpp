@@ -5,9 +5,8 @@
 bool Clock::setUtc(uint64_t utcMs, uint64_t atUptimeMs, TimeSource source) {
   if (source == TimeSource::None) return false;
   if (utcMs / 1000 < kMinValidUtc) return false;
-  if (source == TimeSource::Browser && source_ != TimeSource::None && source_ != TimeSource::Browser) {
-    return false;
-  }
+  if (source == TimeSource::Restored && source_ != TimeSource::None) return false;
+  if (source == TimeSource::Browser && source_ > TimeSource::Browser) return false;
   utcAtBootMs_ = static_cast<int64_t>(utcMs) - static_cast<int64_t>(atUptimeMs);
   source_ = source;
   lastSyncUptimeMs_ = uptimeMs_();
@@ -23,6 +22,7 @@ uint64_t Clock::nowUtcMs() const {
 }
 
 uint32_t Clock::timestampNow(uint16_t& quality) const {
+  if (isEstimated()) quality |= quality::kTimeEstimated;
   if (isSynced()) return nowUtc();
   quality |= quality::kTimeUnsynced;
   return uptimeS();

@@ -31,7 +31,7 @@ class FakeFs : public FileSystem {
   }
   bool ensureDir(const char*) override { return mounted; }
   bool append(const char* path, const char* data, size_t len) override {
-    if (!mounted || failWrites) return false;
+    if (!mounted || failWrites || failPath == path) return false;
     files[path].data.append(data, len);
     if (files[path].mtime == 0) files[path].mtime = clockUtc;
     return true;
@@ -87,6 +87,7 @@ class FakeFs : public FileSystem {
   bool cardPresent = true;
   bool mounted = false;
   bool failWrites = false;
+  std::string failPath;  // only writes to this file fail
   uint64_t capacity = 64ull * 1024 * 1024;
   uint32_t clockUtc = 0;
   int mounts = 0;
@@ -188,6 +189,19 @@ void test_file_names() {
   TEST_ASSERT_FALSE(storagefmt::parseFileName("B00004X-0003.csv", boot, part));
   TEST_ASSERT_FALSE(storagefmt::parseFileName("B000042_0003.csv", boot, part));
   TEST_ASSERT_TRUE(storagefmt::fileKey(41, 9999) < storagefmt::fileKey(42, 1));
+
+  char longPath[storagefmt::kPathLen];
+  storagefmt::dataFilePath(42, 3, Phenomenon::RelativeHumidity, longPath, sizeof(longPath));
+  TEST_ASSERT_EQUAL_STRING("/data/B000042-0003-relative_humidity.csv", longPath);
+  Phenomenon ph;
+  TEST_ASSERT_TRUE(storagefmt::parseFileName(longPath + 6, boot, part, &ph));
+  TEST_ASSERT_EQUAL(static_cast<int>(Phenomenon::RelativeHumidity), static_cast<int>(ph));
+  TEST_ASSERT_EQUAL_UINT16(3, part);
+  TEST_ASSERT_TRUE(storagefmt::parseFileName("B000042-0003.csv", boot, part, &ph));
+  TEST_ASSERT_EQUAL(static_cast<int>(Phenomenon::Unknown), static_cast<int>(ph));
+  TEST_ASSERT_FALSE(storagefmt::parseFileName("B000042-0003-notes.csv", boot, part));
+  TEST_ASSERT_FALSE(storagefmt::parseFileName("B000042-0003-../x.csv", boot, part));
+  TEST_ASSERT_TRUE(storagefmt::fileKey(42, 1, Phenomenon::PM10) < storagefmt::fileKey(42, 2, Phenomenon::PM1));
 }
 
 // --- janitor policy -----------------------------------------------------------
@@ -302,11 +316,12 @@ void test_writes_measurements_and_log_with_headers() {
 
   sd.onMeasurement(meas(Phenomenon::AirTemperature, 21.0f, 60, quality::kTimeUnsynced));
   LOGI("test", "hello sd");
-  TEST_ASSERT_EQUAL(-1, fs.fileSize("/data/B000042-0001.csv"));  // buffered, not written yet
+  TEST_ASSERT_EQUAL(-1, fs.fileSize("/data/B000042-0001-air_temperature.csv"));  // buffered, not written yet
   advance(sd, 11000);
 
-  const std::string data = fs.content("/data/B000042-0001.csv");
+  const std::string data = fs.content("/data/B000042-0001-air_temperature.csv");
   TEST_ASSERT_EQUAL(0u, data.find("# senseBox:home v2 firmware 0.1.0-test, station \"test-box\", boot 42\n"));
+  TEST_ASSERT_EQUAL(std::string::npos, data.find("# location"));
   TEST_ASSERT_NOT_EQUAL(std::string::npos, data.find(storagefmt::kMeasurementHeader));
   TEST_ASSERT_NOT_EQUAL(std::string::npos, data.find(",60,0,air_temperature,raw,21.00,°C,0x040\n"));
 
@@ -328,10 +343,33 @@ void test_sync_marker_and_utc_lines() {
   advance(sd, 11000);
   sd.onMeasurement(meas(Phenomenon::RelativeHumidity, 55.0f, clock.nowUtc()));
   advance(sd, 11000);
-  const std::string data = fs.content("/data/B000042-0001.csv");
+  const std::string data = fs.content("/data/B000042-0001-relative_humidity.csv");
   TEST_ASSERT_EQUAL(1u, countLines(data, "# time synced: uptime_s "));
   TEST_ASSERT_NOT_EQUAL(std::string::npos, data.find("2026-10-14T09:30:5"));
   TEST_ASSERT_EQUAL_UINT32(1791970245u + 1, fs.clockUtc);  // file timestamps set
+}
+
+void test_location_header_and_estimated_time() {
+  FakeFs fs;
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  SdStore sd(fs, clock, health);
+  SdStore::Options o = testOptions();
+  o.hasLocation = true;
+  o.lat = 51.0301;
+  o.lon = -7.8512;
+  // Worst case for the header buffer: longest names.
+  o.firmware = "v10.20.30-1234-gabcdef012-dirty";
+  o.station = "0123456789012345678901234567890";
+  o.bootId = 4294967295u;
+  clock.setUtc(1791970245000ull, g_uptimeMs, TimeSource::Restored);
+  sd.begin(o, 0);
+  sd.onMeasurement(meas(Phenomenon::PM10, 1.0f, clock.nowUtc(), quality::kTimeEstimated));
+  advance(sd, 11000);
+  const std::string data = fs.content("/data/B967295-0001-pm10.csv");
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, data.find("\n# location: lat 51.030100, lon -7.851200\nutc,uptime_s,"));
+  TEST_ASSERT_EQUAL(1u, countLines(data, "# time estimated after power loss: uptime_s "));
+  TEST_ASSERT_EQUAL(0u, countLines(data, "# time synced"));
 }
 
 void test_rotation() {
@@ -346,20 +384,64 @@ void test_rotation() {
     sd.onMeasurement(meas(Phenomenon::PM10, static_cast<float>(i), 60 + i, quality::kTimeUnsynced));
     advance(sd, 11000);
   }
-  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0001.csv") >= 600);
-  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0002.csv") > 0);
+  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0001-pm10.csv") >= 600);
+  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0002-pm10.csv") > 0);
   // every part starts with its own header
-  TEST_ASSERT_EQUAL(0u, fs.content("/data/B000042-0002.csv").find("# senseBox:home v2"));
+  TEST_ASSERT_EQUAL(0u, fs.content("/data/B000042-0002-pm10.csv").find("# senseBox:home v2"));
 }
 
 void test_new_boot_never_overwrites() {
   FakeFs fs;
-  fs.add("/data/B000042-0001.csv", 10);
+  fs.add("/data/B000042-0001-pm10.csv", 10);
   Clock clock(fakeUptimeMs);
   HealthRegistry health(fakeUptimeS);
   SdStore sd(fs, clock, health);
   sd.begin(testOptions(), 0);
-  TEST_ASSERT_EQUAL_STRING("/data/B000042-0002.csv", sd.status().dataFile);
+  sd.onMeasurement(meas(Phenomenon::PM10, 1.0f, 60, quality::kTimeUnsynced));
+  advance(sd, 11000);
+  TEST_ASSERT_EQUAL(10, fs.fileSize("/data/B000042-0001-pm10.csv"));
+  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0002-pm10.csv") > 0);
+}
+
+void test_one_file_per_phenomenon() {
+  FakeFs fs;
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  SdStore sd(fs, clock, health);
+  sd.begin(testOptions(), 0);
+  for (uint32_t t = 60; t <= 180; t += 60) {  // interleaved, as the sensors deliver them
+    sd.onMeasurement(meas(Phenomenon::AirTemperature, 20.0f, t, quality::kTimeUnsynced));
+    sd.onMeasurement(meas(Phenomenon::PM2_5, 4.0f, t, quality::kTimeUnsynced));
+    sd.onMeasurement(meas(Phenomenon::PM10, 9.0f, t, quality::kTimeUnsynced));
+  }
+  // The second of the three files fails: the first is written, nothing may be written twice.
+  fs.failPath = "/data/B000042-0001-pm2_5.csv";
+  advance(sd, 11000);
+  TEST_ASSERT_FALSE(sd.status().mounted);
+  fs.failPath.clear();
+  advance(sd, 15000);
+
+  const struct {
+    const char* path;
+    const char* name;
+  } files[] = {{"/data/B000042-0001-air_temperature.csv", ",air_temperature,"},
+               {"/data/B000042-0001-pm2_5.csv", ",pm2_5,"},
+               {"/data/B000042-0001-pm10.csv", ",pm10,"}};
+  for (const auto& f : files) {
+    const std::string data = fs.content(f.path);
+    TEST_ASSERT_EQUAL_MESSAGE(0u, data.find("# senseBox:home v2"), f.path);
+    TEST_ASSERT_EQUAL_MESSAGE(3u, countLines(data, f.name), f.path);
+    TEST_ASSERT_EQUAL_MESSAGE(3u, countLines(data, ",raw,"), f.path);  // nothing of the others
+    TEST_ASSERT_TRUE_MESSAGE(data.find(",60,") < data.find(",120,") && data.find(",120,") < data.find(",180,"), f.path);
+  }
+  size_t dataFiles = 0;
+  for (auto& kv : fs.files) dataFiles += kv.first.compare(0, 6, "/data/") == 0 ? 1 : 0;
+  TEST_ASSERT_EQUAL(3, dataFiles);
+
+  // The sync marker goes into every file, also without new values.
+  clock.setUtc(1791970245000ull, g_uptimeMs, TimeSource::LoRaWan);
+  advance(sd, 11000);
+  for (const auto& f : files) TEST_ASSERT_EQUAL(1u, countLines(fs.content(f.path), "# time synced"));
 }
 
 void test_missing_card_is_a_fault_and_data_waits_for_it() {
@@ -379,7 +461,7 @@ void test_missing_card_is_a_fault_and_data_waits_for_it() {
   advance(sd, 31000);  // first retry after 30 s, then the first flush
   TEST_ASSERT_TRUE(sd.status().mounted);
   advance(sd, 11000);
-  TEST_ASSERT_NOT_EQUAL(std::string::npos, fs.content("/data/B000042-0001.csv").find(",5,0,pm10,raw,1.50"));
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, fs.content("/data/B000042-0001-pm10.csv").find(",5,0,pm10,raw,1.50"));
   TEST_ASSERT_EQUAL(static_cast<int>(ComponentStatus::Ok), static_cast<int>(health.overall()));
 }
 
@@ -401,7 +483,7 @@ void test_write_error_remounts_and_keeps_buffered_data() {
   fs.failWrites = false;
   advance(sd, 15000);  // remount after 2 s, flush
   TEST_ASSERT_TRUE(sd.status().mounted);
-  const std::string data = fs.content("/data/B000042-0001.csv");
+  const std::string data = fs.content("/data/B000042-0001-pm10.csv");
   TEST_ASSERT_NOT_EQUAL(std::string::npos, data.find(",70,0,pm10,raw,7.50"));
   TEST_ASSERT_NOT_EQUAL(std::string::npos, data.find(",80,0,pm10,raw,8.50"));
   TEST_ASSERT_EQUAL(static_cast<int>(ComponentStatus::Ok), static_cast<int>(health.overall()));
@@ -535,10 +617,12 @@ void test_janitor_never_deletes_current_files_and_reports_full() {
   HealthRegistry health(fakeUptimeS);
   SdStore sd(fs, clock, health);
   sd.begin(testOptions(), 0);
+  sd.onMeasurement(meas(Phenomenon::PM10, 1.0f, 60, quality::kTimeUnsynced));
+  advance(sd, 11000);
   // Fill the card with the current file itself.
-  fs.add("/data/B000042-0001.csv", 9u * 1024 * 1024 + 900u * 1024);
+  fs.add("/data/B000042-0001-pm10.csv", 9u * 1024 * 1024 + 900u * 1024);
   advance(sd, 11u * 60u * 1000u);  // next periodic janitor run
-  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0001.csv") > 0);
+  TEST_ASSERT_TRUE(fs.fileSize("/data/B000042-0001-pm10.csv") > 0);
   TEST_ASSERT_TRUE(sd.status().full);
   TEST_ASSERT_EQUAL(static_cast<int>(ComponentStatus::Error), static_cast<int>(health.overall()));
 }
@@ -572,7 +656,9 @@ int main() {
   RUN_TEST(test_janitor_90_percent_is_a_hard_limit_retention_only_below);
   RUN_TEST(test_writes_measurements_and_log_with_headers);
   RUN_TEST(test_sync_marker_and_utc_lines);
+  RUN_TEST(test_location_header_and_estimated_time);
   RUN_TEST(test_rotation);
+  RUN_TEST(test_one_file_per_phenomenon);
   RUN_TEST(test_new_boot_never_overwrites);
   RUN_TEST(test_missing_card_is_a_fault_and_data_waits_for_it);
   RUN_TEST(test_write_error_remounts_and_keeps_buffered_data);

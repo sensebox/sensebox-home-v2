@@ -1,5 +1,6 @@
 #include "SdStore.h"
 
+#include <algorithm>
 #include <new>
 #include <stdio.h>
 #include <string.h>
@@ -14,31 +15,29 @@ constexpr uint16_t kMaxPart = 9999;
 // The hardware has a card of at least 4 GB; a "4 GB" card reports ~3.7 GiB.
 constexpr uint64_t kMinCardBytes = 3500ull * 1000 * 1000;
 
-const char* baseName(const char* path) {
-  const char* slash = strrchr(path, '/');
-  return slash != nullptr ? slash + 1 : path;
-}
-
 // Collects, in one pass over a directory, the number of our files and the oldest one that is
-// not `current`.
+// not being written (`current`).
 struct ScanCtx {
-  const char* current;
+  uint64_t current[static_cast<size_t>(Phenomenon::Count)] = {};  // file keys, 0 = none
   uint32_t count = 0;
   uint32_t laterParts = 0;  // files with part > 1: each one means its predecessor was full
   bool have = false;
   uint64_t minKey = 0;
-  char minName[24] = {};  // "B000042-0001.csv"
+  char minName[storagefmt::kNameLen] = {};  // "B000042-0001-pm10.csv"
 };
 
 void onFile(const char* name, void* p) {
   ScanCtx& ctx = *static_cast<ScanCtx*>(p);
   uint32_t boot;
   uint16_t part;
-  if (!storagefmt::parseFileName(name, boot, part)) return;  // not ours: never touched
+  Phenomenon ph;
+  if (strlen(name) >= sizeof(ctx.minName) || !storagefmt::parseFileName(name, boot, part, &ph)) return;  // not ours: never touched
   ++ctx.count;
   if (part > 1) ++ctx.laterParts;
-  if (strcmp(name, ctx.current) == 0) return;
-  const uint64_t key = storagefmt::fileKey(boot, part);
+  const uint64_t key = storagefmt::fileKey(boot, part, ph);
+  for (const uint64_t c : ctx.current) {
+    if (key == c) return;
+  }
   if (ctx.have && key >= ctx.minKey) return;
   ctx.have = true;
   ctx.minKey = key;
@@ -91,19 +90,21 @@ void SdStore::tryMount(uint32_t nowMs) {
     fail("creating directories", nowMs);
     return;
   }
-  if (dataPart_ == 0) {
-    // First mount in this boot: start new files (skipping names that exist, e.g. same boot ID).
-    dataPart_ = 1;
-    do {
-      storagefmt::filePath(storagefmt::kDataDir, opt_.bootId, dataPart_, "csv", dataPath_, sizeof(dataPath_));
-    } while (fs_.fileSize(dataPath_) >= 0 && ++dataPart_ < kMaxPart);
+  if (logPart_ == 0) {
+    // First mount in this boot: start a new file (skipping names that exist, e.g. same boot ID).
+    // Measurement files are started the same way with the first value, see startDataPart().
     logPart_ = 1;
     do {
       storagefmt::filePath(storagefmt::kLogDir, opt_.bootId, logPart_, "log", logPath_, sizeof(logPath_));
     } while (fs_.fileSize(logPath_) >= 0 && ++logPart_ < kMaxPart);
   }
   // On a remount (possibly another card) continue the current files, or start them anew.
-  dataSize_ = fs_.fileSize(dataPath_);
+  for (size_t i = 0; i < static_cast<size_t>(Phenomenon::Count); ++i) {
+    if (data_[i].part == 0) continue;
+    char path[storagefmt::kPathLen];
+    storagefmt::dataFilePath(opt_.bootId, data_[i].part, static_cast<Phenomenon>(i), path, sizeof(path));
+    data_[i].size = fs_.fileSize(path);
+  }
   logSize_ = fs_.fileSize(logPath_);
 
   uint64_t total = 0;
@@ -122,7 +123,7 @@ void SdStore::tryMount(uint32_t nowMs) {
   janitorAtMs_ = nowMs;  // check the free space right away
   health_.reportSuccess(healthId_, clock_.nowUtc());
   if (first) copyLogRing();  // the boot log so far
-  LOGI(kTag, "card mounted (%lu MB): %s, %s", static_cast<unsigned long>(totalBytes_ >> 20), dataPath_, logPath_);
+  LOGI(kTag, "card mounted (%lu MB), log %s", static_cast<unsigned long>(totalBytes_ >> 20), logPath_);
   if (smallCard_) {
     LOGW(kTag, "card has only %lu MB; the hardware has at least 4 GB: wrong card?",
          static_cast<unsigned long>(totalBytes_ >> 20));
@@ -195,8 +196,9 @@ void SdStore::copyLogRing() {
 
 bool SdStore::ensureHeader(const char* path, int64_t& size, bool csv) {
   if (size >= 0) return true;
-  char header[storagefmt::kMaxLineLen + 64];
+  char header[storagefmt::kMaxLineLen + 128];
   size_t n = storagefmt::formatFileHeader(opt_.firmware, opt_.station, opt_.bootId, header, sizeof(header));
+  if (csv && opt_.hasLocation) n += storagefmt::formatLocation(opt_.lat, opt_.lon, header + n, sizeof(header) - n);
   if (csv && n + strlen(storagefmt::kMeasurementHeader) < sizeof(header)) {
     strcpy(header + n, storagefmt::kMeasurementHeader);
     n += strlen(storagefmt::kMeasurementHeader);
@@ -206,25 +208,83 @@ bool SdStore::ensureHeader(const char* path, int64_t& size, bool csv) {
   return true;
 }
 
-void SdStore::rotate(bool data) {
-  if (data) {
-    if (dataPart_ < kMaxPart) ++dataPart_;
-    storagefmt::filePath(storagefmt::kDataDir, opt_.bootId, dataPart_, "csv", dataPath_, sizeof(dataPath_));
-    dataSize_ = -1;
-  } else {
-    if (logPart_ < kMaxPart) ++logPart_;
-    storagefmt::filePath(storagefmt::kLogDir, opt_.bootId, logPart_, "log", logPath_, sizeof(logPath_));
-    logSize_ = -1;
-  }
+void SdStore::rotateLog() {
+  if (logPart_ < kMaxPart) ++logPart_;
+  storagefmt::filePath(storagefmt::kLogDir, opt_.bootId, logPart_, "log", logPath_, sizeof(logPath_));
+  logSize_ = -1;
+}
+
+// Starts the first file of this phenomenon in this boot, skipping names that exist.
+void SdStore::startDataPart(Phenomenon p) {
+  DataFile& f = data_[static_cast<size_t>(p)];
+  f.part = 1;
+  f.size = -1;
+  char path[storagefmt::kPathLen];
+  do {
+    storagefmt::dataFilePath(opt_.bootId, f.part, p, path, sizeof(path));
+  } while (fs_.fileSize(path) >= 0 && ++f.part < kMaxPart);
 }
 
 bool SdStore::flushData() {
-  if (dataLen_ == 0) return true;
-  if (!ensureHeader(dataPath_, dataSize_, true)) return false;
-  if (!fs_.append(dataPath_, dataBuf_, dataLen_)) return false;  // buffer kept for the retry
-  dataSize_ += static_cast<int64_t>(dataLen_);
-  dataLen_ = 0;
-  if (dataSize_ >= static_cast<int64_t>(opt_.maxDataFileBytes)) rotate(true);
+  while (dataLen_ > 0) {
+    if (!flushPhenomenon()) return false;  // unwritten lines stay in the buffer for the retry
+  }
+  return writeSyncMarkers();
+}
+
+// Writes all buffered lines of one phenomenon (that of the oldest line) to its file and removes
+// them from the buffer, so nothing is written twice if a later file fails.
+bool SdStore::flushPhenomenon() {
+  char* const end = dataBuf_ + dataLen_;
+  const auto lineEnd = [end](char* line) {
+    char* nl = static_cast<char*>(memchr(line, '\n', static_cast<size_t>(end - line)));
+    return nl != nullptr ? nl + 1 : end;
+  };
+  const Phenomenon p = storagefmt::linePhenomenon(dataBuf_, static_cast<size_t>(lineEnd(dataBuf_) - dataBuf_));
+  // Gather its lines at the start of the buffer, in order. Needs no second buffer.
+  char* front = dataBuf_;
+  for (char* line = dataBuf_; line < end;) {
+    char* const next = lineEnd(line);
+    if (storagefmt::linePhenomenon(line, static_cast<size_t>(next - line)) == p) {
+      front = std::rotate(front, line, next);
+    }
+    line = next;
+  }
+  const size_t n = static_cast<size_t>(front - dataBuf_);
+
+  DataFile& f = data_[static_cast<size_t>(p)];
+  if (f.part == 0) startDataPart(p);
+  char path[storagefmt::kPathLen];
+  storagefmt::dataFilePath(opt_.bootId, f.part, p, path, sizeof(path));
+  if (!ensureHeader(path, f.size, true)) return false;
+  if (!fs_.append(path, dataBuf_, n)) return false;
+  f.size += static_cast<int64_t>(n);
+  dataLen_ -= n;
+  memmove(dataBuf_, front, dataLen_);
+  if (f.size >= static_cast<int64_t>(opt_.maxDataFileBytes)) {
+    if (f.part < kMaxPart) ++f.part;
+    f.size = -1;
+  }
+  return true;
+}
+
+// Once per boot and phenomenon: the line that converts uptime_s to UTC.
+bool SdStore::writeSyncMarkers() {
+  if (!clock_.isSynced()) return true;
+  for (size_t i = 0; i < static_cast<size_t>(Phenomenon::Count); ++i) {
+    DataFile& f = data_[i];
+    if (f.syncMarked || f.size < 0) continue;
+    char marker[storagefmt::kMaxLineLen];
+    uint32_t utc = 0;
+    const uint32_t up = clock_.uptimeS();
+    clock_.toUtc(up, utc);
+    const size_t n = storagefmt::formatSyncMarker(up, utc, opt_.bootId, clock_.isEstimated(), marker, sizeof(marker));
+    char path[storagefmt::kPathLen];
+    storagefmt::dataFilePath(opt_.bootId, f.part, static_cast<Phenomenon>(i), path, sizeof(path));
+    if (!fs_.append(path, marker, n)) return false;
+    f.size += static_cast<int64_t>(n);
+    f.syncMarked = true;
+  }
   return true;
 }
 
@@ -244,7 +304,7 @@ bool SdStore::flushLog() {
   if (!ensureHeader(logPath_, logSize_, false)) return false;
   if (!fs_.append(logPath_, buf, n)) return false;  // these log lines are lost (still on serial)
   logSize_ += static_cast<int64_t>(n);
-  if (logSize_ >= static_cast<int64_t>(opt_.maxLogFileBytes)) rotate(false);
+  if (logSize_ >= static_cast<int64_t>(opt_.maxLogFileBytes)) rotateLog();
   return true;
 }
 
@@ -287,18 +347,6 @@ void SdStore::tick(uint32_t nowMs) {
       fs_.setTime(clock_.nowUtc());  // correct file timestamps from now on
       timeSet_ = true;
     }
-    if (!syncMarked_) {
-      char marker[storagefmt::kMaxLineLen];
-      uint32_t utc = 0;
-      const uint32_t up = clock_.uptimeS();
-      clock_.toUtc(up, utc);
-      const size_t n = storagefmt::formatSyncMarker(up, utc, opt_.bootId, marker, sizeof(marker));
-      if (n > 0 && dataLen_ + n <= opt_.dataBufferBytes) {
-        memcpy(dataBuf_ + dataLen_, marker, n);
-        dataLen_ += n;
-        syncMarked_ = true;
-      }
-    }
   }
 
   if (state_ == State::Unmounted) {
@@ -334,9 +382,12 @@ void SdStore::runJanitor(uint32_t nowMs) {
   freeBytes_ = free;
 
   ScanCtx logs;
-  logs.current = baseName(logPath_);
+  logs.current[0] = storagefmt::fileKey(opt_.bootId % 1000000u, logPart_);
   ScanCtx data;
-  data.current = baseName(dataPath_);
+  for (size_t i = 0; i < static_cast<size_t>(Phenomenon::Count); ++i) {
+    if (data_[i].part == 0) continue;
+    data.current[i] = storagefmt::fileKey(opt_.bootId % 1000000u, data_[i].part, static_cast<Phenomenon>(i));
+  }
   fs_.list(storagefmt::kLogDir, onFile, &logs);
   fs_.list(storagefmt::kDataDir, onFile, &data);
 
@@ -411,7 +462,8 @@ SdStore::Status SdStore::status() const {
   s.writeErrors = writeErrors_;
   s.full = full_;
   s.smallCard = smallCard_;
-  strncpy(s.dataFile, dataPath_, sizeof(s.dataFile) - 1);
+  snprintf(s.dataFile, sizeof(s.dataFile), "%s/B%06lu-*.csv", storagefmt::kDataDir,
+           static_cast<unsigned long>(opt_.bootId % 1000000u));
   strncpy(s.logFile, logPath_, sizeof(s.logFile) - 1);
   return s;
 }

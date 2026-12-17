@@ -21,4 +21,12 @@ void requestServiceMode();
 // clears the request so the following boot is normal again.
 bool consumeServiceModeRequest();
 
+// Remembers that service mode ran, so the restart that leaves it doesn't open the startup window
+// again. Call when service mode starts.
+void markServiceModeRunning();
+
+// Call once early in setup(): true if the previous boot ran service mode. One-shot. Only
+// meaningful after a software restart (RTC memory may survive the reset button).
+bool consumeServiceModeRan();
+
 }  // namespace bootmode

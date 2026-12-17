@@ -42,6 +42,14 @@ const SensorConfig* StationConfig::sensorBySlot(uint8_t slot) const {
   return nullptr;
 }
 
+bool StationConfig::loRaWanActive() const {
+  if (storage.sdOnly) return false;
+  for (uint8_t i = 0; i < uplinkCount; ++i) {
+    if (isLoRaWan(uplinks[i].type)) return true;
+  }
+  return false;
+}
+
 const char* lppTypeName(LppType t) {
   for (const auto& info : kLppTypes) {
     if (info.type == t) return info.name;

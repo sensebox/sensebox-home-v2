@@ -9,6 +9,7 @@
 
 enum class TimeSource : uint8_t {
   None = 0,
+  Restored,    // last known time after a power loss: late by the length of the outage
   Browser,     // service-mode UI; only accepted while no better source has synced
   LoRaWan,     // DeviceTimeReq / DeviceTimeAns
   Ntp,
@@ -31,9 +32,12 @@ class Clock {
 
   bool isSynced() const { return source_ != TimeSource::None; }
   TimeSource source() const { return source_; }
+  // True if the time is only the continued last known time (timestamps get kTimeEstimated).
+  bool isEstimated() const { return source_ == TimeSource::Restored; }
 
   // Sets the clock: `utcMs` was the UTC time (ms) at uptime `atUptimeMs`.
-  // Returns false if the time is implausible or a browser time arrives after a real sync.
+  // Returns false if the time is implausible, a browser time arrives after a real sync, or a
+  // restored time arrives after any other.
   bool setUtc(uint64_t utcMs, uint64_t atUptimeMs, TimeSource source);
 
   // Current UTC seconds, or 0 if not synced.
@@ -44,7 +48,7 @@ class Clock {
   uint32_t syncCount() const { return syncCount_; }
 
   // Timestamp for a new measurement: UTC if synced, otherwise uptime seconds.
-  // ORs quality::kTimeUnsynced into `quality` when not synced.
+  // ORs quality::kTimeUnsynced into `quality` when not synced, kTimeEstimated when estimated.
   uint32_t timestampNow(uint16_t& quality) const;
 
   // Converts an unsynced uptime-seconds timestamp of this boot to UTC. False if not synced.

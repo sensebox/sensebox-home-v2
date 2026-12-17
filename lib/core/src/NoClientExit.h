@@ -6,7 +6,7 @@
 // `idleExitMs`. The timer only starts after the first device joined (the user may need a while to
 // get the phone out). Independent of WiFi (testable on the host).
 //
-// Startup window: service mode started at power-on also ends if no device joins within
+// Startup window: service mode opened at a normal start also ends if no device joins within
 // `connectWindowMs` (0 = no such deadline). Once a device has joined, only `idleExitMs` applies.
 class NoClientExit {
  public:

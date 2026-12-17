@@ -33,6 +33,7 @@
 #include "StatusCapture.h"
 #include "StatusLed.h"
 #include "SystemInfo.h"
+#include "SystemTime.h"
 #include "Updater.h"
 #include "Version.h"
 
@@ -164,6 +165,11 @@ void logSensorBus() {
 }
 
 void startUplinks() {
+  if (g_config.storage.sdOnly) {
+    g_health.setStatus(g_health.add("lorawan"), ComponentStatus::Disabled);
+    LOGI(kTag, "SD card only: LoRaWAN is switched off (storage.sdOnly)");
+    return;
+  }
   for (uint8_t i = 0; i < g_config.uplinkCount; ++i) {
     const config::UplinkConfig& u = g_config.uplinks[i];
     if (!config::isLoRaWan(u.type) || g_uplink != nullptr) continue;
@@ -258,26 +264,32 @@ bool wantsFastLoop() {
   return g_serviceRequested || g_button.pressed() || board::serviceButtonPressed() || Serial.available() > 0;
 }
 
-// Service mode at power-on (service.startupWindowSec): only after a power-on or the reset button,
-// not after software restarts (leaving service mode, console `reboot`, OTA) or crashes, so leaving
-// the window by a restart starts normal mode. Never while a fresh update waits for its self-test.
-bool wantsStartupServiceMode() {
-  return g_config.service.startupWindowSec > 0 && sysinfo::lastResetWasPowerOn() && !g_running.pendingVerify;
+// Service mode at start (service.startupWindowSec): after every start, i.e. power-on, reset button,
+// flashing and console `reboot`. Exceptions:
+//   - the restart that leaves service mode, or the box would never start measuring;
+//   - crashes and brownouts: measuring resumes at once, and WiFi could cause the next brownout;
+//   - a fresh update that waits for its self-test (the restart after the window would roll it back).
+bool wantsStartupServiceMode(bool serviceModeRan) {
+  if (g_config.service.startupWindowSec == 0 || g_running.pendingVerify || g_app.safeMode) return false;
+  if (sysinfo::lastResetWasCrash()) return false;
+  return !(sysinfo::lastResetWasSoftware() && serviceModeRan);
 }
 
 void startServiceMode(bool startup) {
   sysinfo::breadcrumb("service");
+  bootmode::markServiceModeRunning();
   g_led.setMode(StatusLed::Mode::ServiceMode);
   // The web server can wait up to 5 s for a slow client (e.g. a POST body that stalls); with the
   // default 5 s watchdog that would end in a crash reset.
   sysinfo::watchdogSetTimeout(15000);
   const StatusSnapshot& snap = bootmode::snapshot();
   const bool haveSnapshot = snapshot::isValid(snap);
-  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s", startup ? " (power-on)" : "",
+  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s", startup ? " (startup window)" : "",
        haveSnapshot ? "" : " (no saved status)");
 
   ServiceMode::Options options;
   options.running = &g_config;
+  options.clock = &g_clock;
   options.snapshot = haveSnapshot ? &snap : nullptr;
   options.deviceSerial = g_identity.serial;
   options.boardRevision = g_identity.hardware;
@@ -314,6 +326,7 @@ void setup() {
 
   // One-shot: consumed now, so any later restart is a normal start again.
   g_app.serviceMode = bootmode::consumeServiceModeRequest();
+  const bool serviceModeRan = bootmode::consumeServiceModeRan();
   if (!g_app.serviceMode) snapshot::invalidate(bootmode::snapshot());
 
   persist::begin();
@@ -327,10 +340,10 @@ void setup() {
   }
 
   loadConfig();
-  // Decided after the config is loaded (the window length is a config setting). Safe mode is not
-  // possible here: a power-on is a normal start for the boot guard.
+  systime::restore(g_clock, !g_config.loRaWanActive());
+  // Decided after the config is loaded (the window length is a config setting).
   bool startupService = false;
-  if (!g_app.serviceMode && wantsStartupServiceMode()) {
+  if (!g_app.serviceMode && wantsStartupServiceMode(serviceModeRan)) {
     g_app.serviceMode = true;
     startupService = true;
   }
@@ -355,6 +368,9 @@ void setup() {
     sdOptions.storage = g_config.storage;
     sdOptions.firmware = SBH_FW_VERSION;
     sdOptions.station = g_config.name;
+    sdOptions.hasLocation = g_config.hasLocation;
+    sdOptions.lat = g_config.lat;
+    sdOptions.lon = g_config.lon;
     logger::addSink(&g_sd);
     g_sd.begin(sdOptions, millis());
 
@@ -387,6 +403,7 @@ void loop() {
   if (g_app.serviceMode) {
     // Nothing of normal operation runs; the BOOT button is ignored (leave by restarting).
     g_service.loop(nowMs);
+    systime::tick(g_clock, nowMs, !g_config.loRaWanActive());
     if (Serial.available() > 0) g_service.markActivity();
     g_console.poll(nowMs);
     g_led.poll(nowMs);
@@ -400,6 +417,7 @@ void loop() {
     if (g_uplink != nullptr) g_uplink->tick(nowMs);
     g_sd.tick(nowMs);
   }
+  systime::tick(g_clock, nowMs, !g_config.loRaWanActive());
   if (g_bootGuard.tick(nowMs)) {
     persist::saveUnhealthyBoots(0);
     LOGI(kTag, "healthy for %lu min, boot counter reset", static_cast<unsigned long>(BootGuard::kHealthyAfterMs / 60000));
