@@ -14,6 +14,12 @@ const TEMPLATES = [
     config: {"schemaVersion":1,"station":{"name":"","timezone":"Europe/Berlin"},"sensors":[{"slot":0,"type":"hdc1080","intervalSec":60}],"uplinks":[{"type":"lorawan-compact","devEui":"","joinEui":"0000000000000000","intervalSec":600,"timeSyncIntervalSec":259200,"channels":[{"slot":0,"phenomenon":"air_temperature"},{"slot":0,"phenomenon":"relative_humidity"}]}]},
   },
   {
+    id: "hdc1080-rg15-compact",
+    source: "config/examples/hdc1080-rg15-compact.json",
+    label: "HDC1080 + RG-15 rain gauge, LoRaWAN compact",
+    config: {"schemaVersion":1,"station":{"name":"","timezone":"Europe/Berlin"},"sensors":[{"slot":0,"type":"hdc1080","intervalSec":60},{"slot":1,"type":"rg15","intervalSec":60}],"uplinks":[{"type":"lorawan-compact","devEui":"","joinEui":"0000000000000000","intervalSec":600,"timeSyncIntervalSec":259200,"channels":[{"slot":0,"phenomenon":"air_temperature"},{"slot":0,"phenomenon":"relative_humidity"},{"slot":1,"phenomenon":"rain_amount"},{"slot":1,"phenomenon":"rain_intensity"}]}]},
+  },
+  {
     id: "hdc1080-sps30-lorawan",
     source: "config/examples/hdc1080-sps30-lorawan.json",
     label: "HDC1080 + SPS30, LoRaWAN Cayenne",

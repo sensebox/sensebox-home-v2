@@ -269,7 +269,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | Field | Default | Description |
 |---|---|---|
 | `slot` | **required** | Number of this sensor, `0`–`7`, unique. Uplink channels refer to sensors by slot. |
-| `type` | **required** | Driver: `hdc1080`, `am2315c` or `sps30` (see table below). An unknown type shows up as an `ERROR` sensor in `status`. |
+| `type` | **required** | Driver: `hdc1080`, `am2315c`, `sps30` or `rg15` (see table below). An unknown type shows up as an `ERROR` sensor in `status`. |
 | `enabled` | `true` | `false` keeps the sensor in the config but doesn't start it. |
 | `intervalSec` | `60` | Measurement interval in seconds, `1`–`86400`. Once the clock is synced, measurements run on the UTC clock (60 → every full minute) if the interval divides a day. |
 | `calibration` | none | Per phenomenon: `{ "<phenomenon>": { "gain": 1.0, "offset": 0.0 } }`. Produces an additional *corrected* value `raw × gain + offset`; the raw value is kept. If present, averages and uploads use the corrected value. Max. 4 entries. |
@@ -282,8 +282,13 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | `hdc1080` | TI HDC1080 (senseBox temperature/humidity board) | `0x40` | `air_temperature`, `relative_humidity` | none |
 | `am2315c` | Adafruit AM2315C (encased AHT20 probe) | `0x38` | `air_temperature`, `relative_humidity` | none |
 | `sps30` | Sensirion SPS30 particulate matter sensor | `0x69` | `pm1`, `pm2_5`, `pm4`, `pm10` | `fanCleaningIntervalDays` (default `4`): automatic fan cleaning interval |
+| `rg15` | Hydreon RG-15 optical rain gauge | – (UART port) | `rain_amount`, `rain_intensity` | none |
 
-All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 30 s to warm up after starting; values from that time are not used.
+The I2C sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 30 s to warm up after starting; values from that time are not used.
+
+The **RG-15** is connected to the UART port (TX 43, RX 44) with its adapter board, so a box can have only one. The firmware sets it to millimetres and high resolution (0.02 mm); the DIP switches don't matter.
+- `rain_amount` is the rain since the previous measurement. Over an upload window it is **summed**, not averaged, so the uploaded value is the rain of the whole window.
+- If the connection is interrupted, the rain that the sensor counted meanwhile is added to the next measurement. Rain that falls while the box is off, restarting or in service mode is not counted.
 
 **Phenomena** (used in `calibration` and in uplink `channels`):
 
@@ -292,6 +297,8 @@ All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 3
 | `air_temperature` | °C |
 | `relative_humidity` | % |
 | `pm1`, `pm2_5`, `pm4`, `pm10` | µg/m³ |
+| `rain_amount` | mm |
+| `rain_intensity` | mm/h |
 
 ### `uplinks[]`
 
@@ -307,7 +314,7 @@ Two types send averages over LoRaWAN (TTN). They differ only in the frame format
 | `type` | **required** | `lorawan-cayenne`, `lorawan-compact` (or `none`). |
 | `devEui` | `""` | DevEUI from TTN: 16 hex digits, MSB first. Empty = LoRaWAN stays off. |
 | `joinEui` | `""` | JoinEUI / AppEUI from TTN, same format. |
-| `intervalSec` | `600` | Averaging window and send interval in seconds, `60`–`86400`. Each window's average of every channel is sent once. Once the clock is synced, windows end on the UTC clock (600 → XX:00, XX:10, …) if the interval divides a day. |
+| `intervalSec` | `600` | Averaging window and send interval in seconds, `60`–`86400`. Each window's average of every channel (for `rain_amount`: the sum) is sent once. Once the clock is synced, windows end on the UTC clock (600 → XX:00, XX:10, …) if the interval divides a day. |
 | `timeSyncIntervalSec` | `259200` (72 h) | How often the box asks the network for the time (LoRaWAN `DeviceTimeReq`), `3600`–`2592000`. It always asks after joining. |
 | `channels` | none | Which values are sent, max. 16. See below. |
 
@@ -320,7 +327,7 @@ The **AppKey** is not part of the config: it's a secret and is set with `appkey 
 | `slot` | Sensor slot the value comes from; must be a configured sensor. |
 | `phenomenon` | Which value of that sensor, e.g. `pm2_5`. |
 | `ch` | `lorawan-cayenne` only: Cayenne channel number, `0`–`255`, unique. Must match the openSenseMap `decodeOptions`. |
-| `lpp` | `lorawan-cayenne` only: Cayenne type: `temperature` (0.1 °C), `relative_humidity` (0.5 %), `analog_in` (0.01, range ±327.67, used for PM), `luminosity`, `barometric_pressure`, `digital_in`. |
+| `lpp` | `lorawan-cayenne` only: Cayenne type: `temperature` (0.1 °C), `relative_humidity` (0.5 %), `analog_in` (0.01, range ±327.67, used for PM and rain), `luminosity`, `barometric_pressure`, `digital_in`. |
 
 For `lorawan-compact` the **order** of `channels` is the frame layout; `ch` and `lpp` are rejected there.
 
@@ -343,6 +350,7 @@ The frame has no channel or type bytes: the TTN formatter knows the layout. For 
 | 2 | `air_temperature` | `int16`, 0.01 °C (±327.67) | `0x8000` |
 | 1 | `relative_humidity` | `uint8`, 0.5 % | `0xFF` |
 | 2 | `pm1`, `pm2_5`, `pm4`, `pm10` | `uint16`, 0.1 µg/m³ (0–6553.4) | `0xFFFF` |
+| 2 | `rain_amount`, `rain_intensity` | `uint16`, 0.01 mm or mm/h (0–655.34) | `0xFFFF` |
 
 Example (Olpe config): window end 2025-10-10 12:10:00 UTC, 22.86 °C, 60 %, PM2.5 12.3, PM10 15.0, PM1 8.1, PM4 13.2:
 
@@ -414,8 +422,9 @@ Bits 1–3 come from checks with default limits per phenomenon:
 | `air_temperature` | −40 … 60 °C | 5 °C/min | 30 identical values | ≤ −40, ≥ 60 |
 | `relative_humidity` | 0 … 100 % | 20 %/min | 30 identical values | ≤ 0.5, ≥ 98 (rain, fog) |
 | `pm1`, `pm2_5`, `pm4`, `pm10` | 0 … 1000 µg/m³ | none | 30 identical values | ≤ 0.5 (clean air) |
+| `rain_amount` (per measurement), `rain_intensity` | 0 … 500 mm, mm/h | none | never | – |
 
-Each sensor can override them with parameters named `<prefix>.<field>`. Prefixes: `temp`, `rh`, `pm1`, `pm2_5`, `pm4`, `pm10`. Fields: `min`, `max`, `maxDelta` (per minute, `0` = no spike check), `stuckCount` (`0` = no stuck check), `saturatedBelow`, `saturatedAbove`.
+Each sensor can override them with parameters named `<prefix>.<field>`. Prefixes: `temp`, `rh`, `pm1`, `pm2_5`, `pm4`, `pm10`, `rain` (amount), `rint` (intensity). Fields: `min`, `max`, `maxDelta` (per minute, `0` = no spike check), `stuckCount` (`0` = no stuck check), `saturatedBelow`, `saturatedAbove`.
 
 ```json
 { "slot": 0, "type": "hdc1080", "rh.saturatedAbove": 95, "temp.stuckCount": 60 }

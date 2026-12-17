@@ -8,6 +8,7 @@ namespace {
 constexpr Codec kTemperature = {2, true, 100.0f};
 constexpr Codec kHumidity = {1, false, 2.0f};
 constexpr Codec kPm = {2, false, 10.0f};
+constexpr Codec kRain = {2, false, 100.0f};
 
 // Valid raw range; the value just outside it is the "missing" marker.
 int32_t rawMin(const Codec& c) { return c.isSigned ? -(1 << (8 * c.size - 1)) + 1 : 0; }
@@ -28,6 +29,8 @@ const Codec* codec(Phenomenon p) {
     case Phenomenon::PM2_5:
     case Phenomenon::PM4:
     case Phenomenon::PM10: return &kPm;
+    case Phenomenon::RainAmount:
+    case Phenomenon::RainIntensity: return &kRain;
     default: return nullptr;
   }
 }

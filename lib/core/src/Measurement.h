@@ -14,6 +14,8 @@ enum class Phenomenon : uint8_t {
   PM2_5,
   PM4,
   PM10,
+  RainAmount,     // since the previous measurement; summed over a window, see isAmount()
+  RainIntensity,
   Count
 };
 
@@ -22,13 +24,15 @@ enum class Unit : uint8_t {
   DegC,
   Percent,
   UgPerM3,
+  Mm,
+  MmPerH,
   Count
 };
 
 enum class ValueKind : uint8_t {
   Raw = 0,     // as delivered by the sensor
   Corrected,   // raw value after calibration (gain/offset)
-  Aggregated,  // mean over an aggregation window
+  Aggregated,  // mean (or sum, see isAmount()) over an aggregation window
 };
 
 // Quality flags (bitmask). 0 = no findings.
@@ -66,4 +70,6 @@ const char* phenomenonShortName(Phenomenon p);
 bool phenomenonFromName(const char* name, Phenomenon& out);
 const char* unitSymbol(Unit u);
 Unit defaultUnit(Phenomenon p);
+// True for amounts per measurement interval (rain): a window value is their sum, not their mean.
+bool isAmount(Phenomenon p);
 const char* valueKindName(ValueKind k);

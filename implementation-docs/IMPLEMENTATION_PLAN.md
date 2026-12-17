@@ -249,7 +249,7 @@ public:
 
    Values are *flagged*, never silently dropped (requirement: don't change raw values unnecessarily).
 2. **Calibration** (optional, per sensor/phenomenon from config): `corrected = raw * gain + offset`. It produces a second value of kind `Corrected`.
-3. **Aggregator:** per phenomenon over the uplink interval it computes mean, plus min/max/count (kept internally, stored on SD). It ignores flagged samples, depending on policy.
+3. **Aggregator:** per phenomenon over the uplink interval it computes the mean (amounts such as rain are summed), plus min/max/count (kept internally, stored on SD). It ignores flagged samples, depending on policy.
 4. **DataRouter:** pushes each value to the `Outbox` (storage) and notifies live consumers (web UI, display).
 
 ### 4.5 Storage and store-and-forward
@@ -379,7 +379,7 @@ Several uplinks can be active at once (e.g. LoRa + WiFi in the future). Each has
 | Status LED (NeoPixel) | 1 | |
 | Service-mode button | BOOT, GPIO0 | strapping pin, see §4.8 |
 | Second I2C (onboard MPU6050) | SDA 45, SCL 42 | not used for Olpe |
-| UART port, PD sensor, USB | 43/44 (+ enable 26), 14/21, 19/20 | not used for Olpe; native USB stays free for logs/flashing |
+| UART port, PD sensor, USB | 43/44 (+ enable 26), 14/21, 19/20 | UART port: RG-15 rain gauge (`Serial1`, 9600 baud), otherwise not used for Olpe; native USB stays free for logs/flashing |
 
 **LoRa interrupt lines:** the SX1276 reports "TX/RX done" on DIO0 and "RX timeout" on DIO1, but the XB1 socket has only one interrupt pin (`INT` 33). Home v1 mapped both to that pin (`.dio = {PIN_XB1_INT, PIN_XB1_INT, …}`) and worked with LMIC. LMIC does this safely: it **polls** the pins and reads the radio's IRQ register to find out *which* event happened, so two signals on one pin don't matter to it.
 
@@ -795,7 +795,7 @@ Every phase ends with something running on real hardware. Phases 0–7 make up t
 ### Phase 8+: After Olpe (in rough priority order)
 1. WiFi STA + `OsemHttpUplink` (HTTPS, CSV with timestamps, batch catch-up), NTP. This replaces the `homev2_wifi` / `home_wifi_feinstaub` templates.
 2. WebSocket live values in the UI
-3. More sensor drivers (BMP280/DPS310, TSL45315/LTR329, VEML6070, SCD30, RG-15, SMT50, sound level, wind), ported from `old/` as drivers
+3. More sensor drivers (BMP280/DPS310, TSL45315/LTR329, VEML6070, SCD30, SMT50, sound level, wind), ported from `old/` as drivers. Done: RG-15 (`lib/rg15`, own non-blocking driver because the senseBox library blocks for up to ~7.5 s without an answer)
 4. Remote OTA over WiFi (signed release manifest)
 5. Ethernet (W5500 bee) as a second `IpConnectivity`
 6. Generic HTTP/MQTT uplink for custom endpoints

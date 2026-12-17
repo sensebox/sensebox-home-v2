@@ -190,6 +190,26 @@ void test_aggregator_mean_excludes_flagged() {
   TEST_ASSERT_EQUAL(0, agg.flush(1760000600u, 0, sink2));
 }
 
+void test_aggregator_sums_rain_amount() {
+  Aggregator agg;
+  for (uint32_t i = 0; i < 10; ++i) {
+    agg.add(make(1, Phenomenon::RainAmount, 0.2f, 60 * i));
+    agg.add(make(1, Phenomenon::RainIntensity, 12.0f, 60 * i));
+  }
+  CollectSink sink;
+  TEST_ASSERT_EQUAL(2, agg.flush(600, 0, sink));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 2.0f, sink.find(1, Phenomenon::RainAmount, ValueKind::Aggregated)->value);
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, sink.find(1, Phenomenon::RainIntensity, ValueKind::Aggregated)->value);
+}
+
+void test_quality_dry_weather_is_not_stuck() {
+  QualityChecker qc;
+  for (uint32_t i = 0; i < 300; ++i) {
+    TEST_ASSERT_EQUAL_UINT16(0, qc.check(make(1, Phenomenon::RainAmount, 0.0f, 60 * i)));
+    TEST_ASSERT_EQUAL_UINT16(0, qc.check(make(1, Phenomenon::RainIntensity, 0.0f, 60 * i)));
+  }
+}
+
 void test_aggregator_prefers_corrected_series() {
   Aggregator agg;
   agg.add(make(0, Phenomenon::AirTemperature, 20.0f, 60, ValueKind::Raw));
@@ -281,6 +301,8 @@ int main() {
   RUN_TEST(test_quality_per_sensor_overrides);
   RUN_TEST(test_pipeline_flags_and_calibrates);
   RUN_TEST(test_aggregator_mean_excludes_flagged);
+  RUN_TEST(test_aggregator_sums_rain_amount);
+  RUN_TEST(test_quality_dry_weather_is_not_stuck);
   RUN_TEST(test_aggregator_prefers_corrected_series);
   RUN_TEST(test_aggregator_all_samples_flagged_emits_nothing);
   RUN_TEST(test_health_registry);

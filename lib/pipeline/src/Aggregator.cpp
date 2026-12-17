@@ -54,7 +54,7 @@ size_t Aggregator::flush(uint32_t timestamp, uint16_t timestampQuality, Measurem
     }
     Measurement m{};
     m.timestamp = timestamp;
-    m.value = static_cast<float>(s.sum / s.count);
+    m.value = static_cast<float>(isAmount(s.phenomenon) ? s.sum : s.sum / s.count);
     m.sensorSlot = s.slot;
     m.phenomenon = s.phenomenon;
     m.unit = s.unit;

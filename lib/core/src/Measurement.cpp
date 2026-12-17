@@ -18,6 +18,8 @@ constexpr PhenomenonInfo kPhenomena[] = {
     {Phenomenon::PM2_5, "pm2_5", "pm2_5", Unit::UgPerM3},
     {Phenomenon::PM4, "pm4", "pm4", Unit::UgPerM3},
     {Phenomenon::PM10, "pm10", "pm10", Unit::UgPerM3},
+    {Phenomenon::RainAmount, "rain_amount", "rain", Unit::Mm},
+    {Phenomenon::RainIntensity, "rain_intensity", "rint", Unit::MmPerH},
 };
 
 }  // namespace
@@ -52,6 +54,8 @@ const char* unitSymbol(Unit u) {
     case Unit::DegC: return "°C";
     case Unit::Percent: return "%";
     case Unit::UgPerM3: return "µg/m³";
+    case Unit::Mm: return "mm";
+    case Unit::MmPerH: return "mm/h";
     default: return "";
   }
 }
@@ -62,6 +66,8 @@ Unit defaultUnit(Phenomenon p) {
   }
   return Unit::None;
 }
+
+bool isAmount(Phenomenon p) { return p == Phenomenon::RainAmount; }
 
 const char* valueKindName(ValueKind k) {
   switch (k) {

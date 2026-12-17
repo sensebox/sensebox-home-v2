@@ -8,8 +8,9 @@ const SENSOR_TYPES = {
   hdc1080: ["air_temperature", "relative_humidity"],
   am2315c: ["air_temperature", "relative_humidity"],
   sps30: ["pm2_5", "pm10", "pm1", "pm4"],
+  rg15: ["rain_amount", "rain_intensity"],
 };
-const PHENOMENA = ["air_temperature", "relative_humidity", "pm1", "pm2_5", "pm4", "pm10"];
+const PHENOMENA = ["air_temperature", "relative_humidity", "pm1", "pm2_5", "pm4", "pm10", "rain_amount", "rain_intensity"];
 const LPP_TYPES = ["temperature", "relative_humidity", "analog_in", "digital_in", "luminosity", "barometric_pressure"];
 // LPP type per phenomenon; also the field prefix in TTN's CayenneLPP formatter.
 const LPP_FOR = { air_temperature: "temperature", relative_humidity: "relative_humidity" };
@@ -222,6 +223,8 @@ function check() {
     slots.add(s.slot);
     if (!int(s.intervalSec, 1, 86400)) errors.push(`Sensor ${i + 1}: interval must be 1–86400 s`);
   });
+
+  if (cfg.sensors.filter((s) => s.type === "rg15").length > 1) errors.push("Only one rg15: the box has one UART port");
 
   const u = uplink();
   const appKey = $("appKey").value.trim();
