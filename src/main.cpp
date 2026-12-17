@@ -63,12 +63,13 @@ class SerialLogSink : public LogSink {
   }
 };
 
-// Logs every measurement (debug) and every window mean (info). Replaced by SD storage in phase 3.
+// Logs every measurement (debug) and every window mean or sum (info). Replaced by SD storage in phase 3.
 class MeasurementLog : public MeasurementSink {
  public:
   void onMeasurement(const Measurement& m) override {
     if (m.kind == ValueKind::Aggregated) {
-      LOGI("data", "slot %u %-17s mean %8.2f %s q=0x%03x", m.sensorSlot, phenomenonName(m.phenomenon), m.value,
+      LOGI("data", "slot %u %-17s %-4s %8.2f %s q=0x%03x", m.sensorSlot, phenomenonName(m.phenomenon),
+           isAmount(m.phenomenon) ? "sum" : "mean", m.value,
            unitSymbol(m.unit), m.quality);
     } else {
       LOGD("data", "slot %u %-17s %-9s %8.2f %s q=0x%03x", m.sensorSlot, phenomenonName(m.phenomenon),

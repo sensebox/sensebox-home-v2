@@ -32,6 +32,8 @@ var LAYOUT = [
   | `air_temperature` | 2 | `int16` | ÷ 100 (0.01 °C) | `0x8000` |
   | `relative_humidity` | 1 | `uint8` | ÷ 2 (0.5 %) | `0xFF` |
   | `pm1`, `pm2_5`, `pm4`, `pm10` | 2 | `uint16` | ÷ 10 (0.1 µg/m³) | `0xFFFF` |
+  | `rain_amount` | 2 | `uint16` | ÷ 100 (0.01 mm) | `0xFFFF` |
+  | `rain_intensity` | 2 | `uint16` | ÷ 100 (0.01 mm/h) | `0xFFFF` |
 
 - **`field`** is the key in the decoded payload. The names follow TTN's CayenneLPP formatter, so the
   openSenseMap `cayenne-lpp` profile works with unchanged `decodeOptions`.

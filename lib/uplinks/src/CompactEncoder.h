@@ -13,6 +13,8 @@
 //                 air_temperature    int16   0.01 °C    missing = 0x8000
 //                 relative_humidity  uint8   0.5 %      missing = 0xFF
 //                 pm1/pm2_5/pm4/pm10 uint16  0.1 µg/m³  missing = 0xFFFF
+//                 rain_amount        uint16  0.01 mm    missing = 0xFFFF
+//                 rain_intensity     uint16  0.01 mm/h  missing = 0xFFFF
 //
 // Out-of-range values are clamped to the largest valid value (never the "missing" marker).
 // The TTN side is tools/ttn-uplink-formatter.js; keep both in sync. A new layout gets a new port.

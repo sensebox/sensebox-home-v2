@@ -57,3 +57,13 @@ test("hdc1080: 7-byte frame", () => {
   });
   assert.ok(hdc1080({ fPort: 2, bytes: hex("68E8F79808EE78007B009600510084") }).errors);
 });
+
+test("rain: LAYOUT with rain_amount and rain_intensity", () => {
+  const code = readFileSync(new URL("../ttn-uplink-formatter.js", import.meta.url), "utf8").replace(
+    /var LAYOUT = \[[\s\S]*?\];/,
+    'var LAYOUT = [{ phenomenon: "rain_amount", field: "analog_in_1" }, { phenomenon: "rain_intensity", field: "analog_in_2" }];');
+  const rain = vm.runInNewContext(code + "\ndecodeUplink;");
+  // Same values as test_rain_frame in test/native/test_compact.
+  assert.deepEqual(plain(rain({ fPort: 2, bytes: hex("00000000 00EA 057C") })), { data: { analog_in_1: 2.34, analog_in_2: 14.04 } });
+  assert.deepEqual(plain(rain({ fPort: 2, bytes: hex("00000000 FFFF 0000") })), { data: { analog_in_2: 0 } });
+});

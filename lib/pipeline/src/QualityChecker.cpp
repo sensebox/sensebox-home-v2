@@ -14,6 +14,11 @@ constexpr PlausibilityLimits kHumidity = {0.0f, 100.0f, 20.0f, 30, 0.5f, 98.0f};
 // PM can legitimately jump (traffic, fireworks), so no spike check.
 constexpr PlausibilityLimits kParticulates = {0.0f, 1000.0f, 0.0f, 30, 0.5f, 1000.0f};
 
+// Dry weather gives 0 for weeks and showers start suddenly: range check only. The amount is per
+// measurement and can contain the rain of an outage.
+constexpr PlausibilityLimits kRainAmount = {0.0f, 500.0f, 0.0f, 0, 0.0f, 500.0f};
+constexpr PlausibilityLimits kRainIntensity = {0.0f, 500.0f, 0.0f, 0, 0.0f, 500.0f};
+
 void applyOverride(const config::SensorConfig& sensor, const char* prefix, const char* field, float& value) {
   char key[config::kParamKeyLen];
   snprintf(key, sizeof(key), "%s.%s", prefix, field);
@@ -30,6 +35,8 @@ const PlausibilityLimits& defaultLimits(Phenomenon p) {
     case Phenomenon::PM2_5:
     case Phenomenon::PM4:
     case Phenomenon::PM10: return kParticulates;
+    case Phenomenon::RainAmount: return kRainAmount;
+    case Phenomenon::RainIntensity: return kRainIntensity;
     default: return kNoLimits;
   }
 }

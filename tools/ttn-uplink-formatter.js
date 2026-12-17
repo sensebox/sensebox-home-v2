@@ -7,6 +7,8 @@
 //                air_temperature    int16   0.01 °C    missing = 0x8000
 //                relative_humidity  uint8   0.5 %      missing = 0xFF
 //                pm1/pm2_5/pm4/pm10 uint16  0.1 µg/m³  missing = 0xFFFF
+//                rain_amount        uint16  0.01 mm    missing = 0xFFFF
+//                rain_intensity     uint16  0.01 mm/h  missing = 0xFFFF
 //
 // LAYOUT must list the same phenomena in the same order as `channels` in the box config.
 // `field` is the name in the decoded payload. The Olpe names match TTN's CayenneLPP formatter,
@@ -26,7 +28,9 @@ var CODECS = {
   pm1: { size: 2, signed: false, factor: 10 },
   pm2_5: { size: 2, signed: false, factor: 10 },
   pm4: { size: 2, signed: false, factor: 10 },
-  pm10: { size: 2, signed: false, factor: 10 }
+  pm10: { size: 2, signed: false, factor: 10 },
+  rain_amount: { size: 2, signed: false, factor: 100 },
+  rain_intensity: { size: 2, signed: false, factor: 100 }
 };
 
 function decodeUplink(input) {

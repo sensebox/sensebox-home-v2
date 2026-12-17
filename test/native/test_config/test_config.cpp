@@ -276,6 +276,7 @@ void test_example_configs_decode() {
       {"config/examples/olpe.json", 2, 6},
       {"config/olpe-template.json", 2, 6},
       {"config/examples/hdc1080-compact.json", 1, 2},
+      {"config/examples/hdc1080-rg15-compact.json", 2, 4},
   };
   for (const Example& e : examples) {
     setDefaults(g_cfg);

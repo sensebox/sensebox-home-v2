@@ -7,6 +7,7 @@ Ready-made configs for common station setups. All fields are described in the ma
 | [hdc1080.json](hdc1080.json) | HDC1080 | none, measures only |
 | [hdc1080-lorawan.json](hdc1080-lorawan.json) | HDC1080 | LoRaWAN, ch 1 temperature, ch 2 humidity |
 | [hdc1080-compact.json](hdc1080-compact.json) | HDC1080 | LoRaWAN **compact** (port 2, 7 bytes with timestamp): temperature, humidity. TTN formatter [tools/ttn-uplink-formatter-hdc1080.js](../../tools/ttn-uplink-formatter-hdc1080.js), console template [../hdc1080-compact-console.txt](../hdc1080-compact-console.txt) |
+| [hdc1080-rg15-compact.json](hdc1080-rg15-compact.json) | HDC1080, RG-15 | LoRaWAN **compact** (port 2, 11 bytes with timestamp): temperature, humidity, rain amount, rain intensity. Get the matching TTN formatter from the config generator, or adapt `LAYOUT` in [tools/ttn-uplink-formatter.js](../../tools/ttn-uplink-formatter.js) |
 | [am2315c-lorawan.json](am2315c-lorawan.json) | AM2315C | LoRaWAN, ch 1 temperature, ch 2 humidity |
 | [hdc1080-sps30-lorawan.json](hdc1080-sps30-lorawan.json) | HDC1080, SPS30 | LoRaWAN, ch 1–2 as above, ch 3–6 PM2.5, PM10, PM1, PM4 |
 | [olpe.json](olpe.json) | AM2315C, SPS30 | LoRaWAN **compact** (port 2, 15 bytes with timestamp): temperature, humidity, PM2.5, PM10, PM1, PM4. Needs the TTN formatter [tools/ttn-uplink-formatter.js](../../tools/ttn-uplink-formatter.js) (Olpe stations) |

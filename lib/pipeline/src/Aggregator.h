@@ -7,7 +7,7 @@
 #include "MeasurementSink.h"
 #include "StationConfig.h"
 
-// Builds window means per (slot, phenomenon) (plan §4.4).
+// Builds window means per (slot, phenomenon) (plan §4.4); amounts like rain are summed instead.
 //
 // Accepts Raw and Corrected values. If a series has Corrected values in a window, the mean is
 // built from those, otherwise from the Raw values. Samples with quality::kExcludeFromAggregate

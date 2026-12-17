@@ -99,10 +99,25 @@ void test_buffer_too_small() {
   TEST_ASSERT_EQUAL(0, compact::encode(lw, 1u, nullptr, 0, out, sizeof(out)).length);
 }
 
+void test_rain_frame() {
+  config::LoRaWanConfig lw;
+  lw.channelCount = 3;
+  lw.channels[0].phenomenon = Phenomenon::RainAmount;
+  lw.channels[1].phenomenon = Phenomenon::RainIntensity;
+  lw.channels[2].phenomenon = Phenomenon::RainAmount;
+  lw.channels[2].slot = 5;  // no value
+  const Measurement values[] = {agg(0, Phenomenon::RainAmount, 2.34f), agg(0, Phenomenon::RainIntensity, 14.04f)};
+  uint8_t out[16];
+  TEST_ASSERT_EQUAL(10, compact::encode(lw, 0, values, 2, out, sizeof(out)).length);
+  const uint8_t expected[] = {0, 0, 0, 0, 0x00, 0xEA, 0x05, 0x7C, 0xFF, 0xFF};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, out, sizeof(expected));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_olpe_frame_layout);
   RUN_TEST(test_missing_values_and_clamping);
   RUN_TEST(test_buffer_too_small);
+  RUN_TEST(test_rain_frame);
   return UNITY_END();
 }
