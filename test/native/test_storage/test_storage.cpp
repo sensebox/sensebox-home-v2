@@ -9,6 +9,7 @@
 
 #include "Janitor.h"
 #include "SdStore.h"
+#include "SleepPlan.h"
 #include "StorageFormat.h"
 
 namespace {
@@ -645,6 +646,68 @@ void test_janitor_keeps_tiny_logs_of_a_reboot_loop() {
   TEST_ASSERT_EQUAL_UINT32(0, sd.status().filesDeleted);
 }
 
+void test_suspend_switches_the_card_off_until_there_is_data() {
+  FakeFs fs;
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  SdStore sd(fs, clock, health);
+  sd.begin(testOptions(), 0);
+  sd.onMeasurement(meas(Phenomenon::PM10, 1.0f, 1));
+  TEST_ASSERT_EQUAL_UINT32(0, sd.msUntilDue(0));
+  sd.suspend(0);
+  const std::string path = "/data/B000042-0001-pm10.csv";
+  TEST_ASSERT_EQUAL(1, countLines(fs.content(path), ",pm10,"));
+  TEST_ASSERT_FALSE(fs.mounted);
+  TEST_ASSERT_TRUE(sd.status().mounted);  // not a fault
+  TEST_ASSERT_EQUAL_UINT32(sleepplan::kNothingDue, sd.msUntilDue(0));
+
+  advance(sd, 600000);
+  TEST_ASSERT_EQUAL(1, fs.mounts);  // nothing to write: stays off
+
+  sd.onMeasurement(meas(Phenomenon::PM10, 2.0f, 601));
+  TEST_ASSERT_EQUAL_UINT32(0, sd.msUntilDue(600000));
+  advance(sd, 1000);
+  TEST_ASSERT_EQUAL(2, fs.mounts);
+  sd.suspend(static_cast<uint32_t>(g_uptimeMs));
+  TEST_ASSERT_EQUAL(2, countLines(fs.content(path), ",pm10,"));  // same file continues
+  TEST_ASSERT_FALSE(fs.mounted);
+  TEST_ASSERT_EQUAL(static_cast<int>(ComponentStatus::Ok), static_cast<int>(health.overall()));
+}
+
+void test_card_removed_while_suspended_keeps_data_and_retries() {
+  FakeFs fs;
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  SdStore sd(fs, clock, health);
+  sd.begin(testOptions(), 0);
+  sd.suspend(0);
+  fs.cardPresent = false;
+  sd.onMeasurement(meas(Phenomenon::PM10, 1.0f, 1));
+  advance(sd, 1000);
+  TEST_ASSERT_FALSE(sd.status().mounted);
+  TEST_ASSERT_EQUAL(static_cast<int>(ComponentStatus::Error), static_cast<int>(health.overall()));
+  const uint32_t due = sd.msUntilDue(static_cast<uint32_t>(g_uptimeMs));
+  TEST_ASSERT_TRUE(due > 0 && due <= 30000);  // the box can sleep until the retry
+
+  fs.cardPresent = true;
+  advance(sd, 31000);
+  sd.suspend(static_cast<uint32_t>(g_uptimeMs));
+  TEST_ASSERT_EQUAL(1, countLines(fs.content("/data/B000042-0001-pm10.csv"), ",pm10,"));
+  TEST_ASSERT_EQUAL(static_cast<int>(ComponentStatus::Ok), static_cast<int>(health.overall()));
+}
+
+void test_flush_before_restart_wakes_the_card() {
+  FakeFs fs;
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  SdStore sd(fs, clock, health);
+  sd.begin(testOptions(), 0);
+  sd.suspend(0);
+  sd.onMeasurement(meas(Phenomenon::PM10, 1.0f, 1));
+  sd.flushNow(1000);
+  TEST_ASSERT_EQUAL(1, countLines(fs.content("/data/B000042-0001-pm10.csv"), ",pm10,"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_iso_time);
@@ -669,5 +732,8 @@ int main() {
   RUN_TEST(test_janitor_frees_space_oldest_first);
   RUN_TEST(test_janitor_never_deletes_current_files_and_reports_full);
   RUN_TEST(test_janitor_keeps_tiny_logs_of_a_reboot_loop);
+  RUN_TEST(test_suspend_switches_the_card_off_until_there_is_data);
+  RUN_TEST(test_card_removed_while_suspended_keeps_data_and_retries);
+  RUN_TEST(test_flush_before_restart_wakes_the_card);
   return UNITY_END();
 }

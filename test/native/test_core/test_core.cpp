@@ -6,6 +6,7 @@
 #include "Measurement.h"
 #include "RingBuffer.h"
 #include "Scheduling.h"
+#include "SleepPlan.h"
 #include "NoClientExit.h"
 
 namespace {
@@ -230,6 +231,13 @@ void test_no_client_exit_startup_window() {
   TEST_ASSERT_FALSE(e.update(0, 60u * 60000u));
 }
 
+void test_sleep_duration() {
+  TEST_ASSERT_EQUAL_UINT32(0, sleepplan::durationMs(0));
+  TEST_ASSERT_EQUAL_UINT32(0, sleepplan::durationMs(sleepplan::kMinSleepMs - 1));
+  TEST_ASSERT_EQUAL_UINT32(30000, sleepplan::durationMs(30000));
+  TEST_ASSERT_EQUAL_UINT32(sleepplan::kMaxSleepMs, sleepplan::durationMs(sleepplan::kNothingDue));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_phenomenon_names_roundtrip);
@@ -245,5 +253,6 @@ int main() {
   RUN_TEST(test_logger_ring_levels_and_sinks);
   RUN_TEST(test_no_client_exit_waits_for_first_client);
   RUN_TEST(test_no_client_exit_startup_window);
+  RUN_TEST(test_sleep_duration);
   return UNITY_END();
 }

@@ -215,6 +215,11 @@ bool decodeRoot(JsonObjectConst root, StationConfig& cfg, DecodeResult& r) {
     return false;
   }
 
+  JsonVariantConst power = root["power"];
+  if (!power.isNull() && !power.is<JsonObjectConst>()) return fail(r, "power: must be an object");
+  if (!readBool(power["energySaving"], cfg.power.energySaving, "power.energySaving", r)) return false;
+  if (!readUInt(power["intervalSec"], cfg.power.intervalSec, 120, 86400, "power.intervalSec", r)) return false;
+
   JsonVariantConst deployment = root["deployment"];
   if (!deployment.isNull()) {
     if (!deployment.is<JsonObjectConst>()) return fail(r, "deployment: must be an object");
@@ -334,6 +339,10 @@ size_t encode(const StationConfig& cfg, char* buf, size_t cap, bool pretty) {
   service["apTimeoutMin"] = cfg.service.apTimeoutMin;
   service["idleExitSec"] = cfg.service.idleExitSec;
   service["startupWindowSec"] = cfg.service.startupWindowSec;
+
+  JsonObject power = doc["power"].to<JsonObject>();
+  power["energySaving"] = cfg.power.energySaving;
+  power["intervalSec"] = cfg.power.intervalSec;
 
   JsonDocument deployment;
   if (deserializeJson(deployment, cfg.deploymentJson) == DeserializationError::Ok) doc["deployment"] = deployment;

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "Scheduling.h"
+#include "SleepPlan.h"
 
 namespace {
 
@@ -72,7 +73,7 @@ bool SdStore::begin(const Options& options, uint32_t nowMs) {
   return true;
 }
 
-void SdStore::tryMount(uint32_t nowMs) {
+void SdStore::tryMount(uint32_t nowMs, bool resuming) {
   if (!fs_.mount()) {
     const uint32_t delay = backoffMs(opt_.retryBaseMs, opt_.retryMaxMs, retryAttempt_);
     if (retryAttempt_ < 255) ++retryAttempt_;
@@ -107,9 +108,10 @@ void SdStore::tryMount(uint32_t nowMs) {
   }
   logSize_ = fs_.fileSize(logPath_);
 
+  // Not on every resume: determining the free space can read the whole FAT.
   uint64_t total = 0;
   uint64_t free = 0;
-  if (fs_.space(total, free)) {
+  if (!resuming && fs_.space(total, free)) {
     totalBytes_ = total;
     freeBytes_ = free;
     smallCard_ = total < kMinCardBytes;
@@ -120,6 +122,10 @@ void SdStore::tryMount(uint32_t nowMs) {
   state_ = State::Mounted;
   retryAttempt_ = 0;
   lastFlushMs_ = nowMs;
+  if (resuming) {
+    LOGD(kTag, "card on");
+    return;
+  }
   janitorAtMs_ = nowMs;  // check the free space right away
   health_.reportSuccess(healthId_, clock_.nowUtc());
   if (first) copyLogRing();  // the boot log so far
@@ -308,7 +314,33 @@ bool SdStore::flushLog() {
   return true;
 }
 
+void SdStore::suspend(uint32_t nowMs) {
+  if (state_ != State::Mounted) return;
+  flushNow(nowMs);
+  if (state_ != State::Mounted) return;  // write error: tick() retries with backoff
+  if (timeReached(nowMs, janitorAtMs_)) runJanitor(nowMs);
+  if (!full_) health_.reportSuccess(healthId_, clock_.nowUtc());
+  fs_.unmount();
+  state_ = State::Unmounted;
+  suspended_ = true;
+}
+
+void SdStore::resume(uint32_t nowMs) {
+  suspended_ = false;
+  tryMount(nowMs, true);
+}
+
+// Log lines alone wait for the next measurement as long as they fit.
+bool SdStore::writePending() const { return dataLen_ > 0 || logLen_[logActive_] > opt_.logBufferBytes * 3 / 4; }
+
+uint32_t SdStore::msUntilDue(uint32_t nowMs) const {
+  if (state_ == State::Off) return sleepplan::kNothingDue;
+  if (suspended_) return writePending() ? 0 : sleepplan::kNothingDue;
+  return state_ == State::Mounted ? 0 : timeUntil(nowMs, retryAtMs_);
+}
+
 void SdStore::flushNow(uint32_t nowMs) {
+  if (suspended_) resume(nowMs);
   if (state_ != State::Mounted) return;
   lastFlushMs_ = nowMs;
   if (!flushData()) {
@@ -347,6 +379,12 @@ void SdStore::tick(uint32_t nowMs) {
       fs_.setTime(clock_.nowUtc());  // correct file timestamps from now on
       timeSet_ = true;
     }
+  }
+
+  if (suspended_) {
+    if (!writePending()) return;
+    resume(nowMs);
+    if (state_ != State::Mounted) return;
   }
 
   if (state_ == State::Unmounted) {
@@ -450,7 +488,7 @@ void SdStore::runJanitor(uint32_t nowMs) {
 SdStore::Status SdStore::status() const {
   Status s{};
   s.enabled = state_ != State::Off;
-  s.mounted = state_ == State::Mounted;
+  s.mounted = state_ == State::Mounted || suspended_;
   s.totalBytes = totalBytes_;
   s.freeBytes = freeBytes_;
   s.filesDeleted = filesDeleted_;

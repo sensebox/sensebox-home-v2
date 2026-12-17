@@ -6,9 +6,13 @@
 
 #include "Log.h"
 #include "Scheduling.h"
+#include "SleepPlan.h"
 
 namespace {
 constexpr const char* kTag = "sensors";
+// Standby: wake up this much earlier than needed, and only bother if it lasts at least this long.
+constexpr uint32_t kWakeMarginMs = 1000;
+constexpr uint32_t kMinStandbyMs = 10000;
 }
 
 SensorManager::SensorManager(Clock& clock, HealthRegistry& health, MeasurementSink& sink)
@@ -29,9 +33,11 @@ void SensorManager::releaseSensors() {
 
 void SensorManager::configure(const config::StationConfig& cfg, const DriverEntry* drivers, size_t driverCount) {
   releaseSensors();
+  energySaving_ = cfg.power.energySaving;
   for (uint8_t i = 0; i < cfg.sensorCount && slotCount_ < config::kMaxSensors; ++i) {
     Slot& s = slots_[slotCount_++];
     s.cfg = cfg.sensors[i];
+    if (energySaving_) s.cfg.intervalSec = cfg.power.intervalSec;
 
     char name[ComponentHealth::kNameLen];
     snprintf(name, sizeof(name), "sensor%u:%.12s", s.cfg.slot, s.cfg.type);
@@ -119,6 +125,18 @@ void SensorManager::tickSlot(Slot& s, uint32_t nowMs) {
           const uint8_t n = sensor.takeResults(readings_, Sensor::kMaxReadings);
           if (n > 0) emitResults(s, n);
         }
+      } else if (wantsStandby(s, nowMs)) {
+        sensor.standby(nowMs);
+        // On failure the phase stays Running, and the next tick handles the error.
+        if (sensor.state() == SensorState::Standby) enterPhase(s, Phase::Standby, nowMs);
+      }
+      break;
+
+    case Phase::Standby:
+      if (onGrid(s) && s.gridSync != clock_.syncCount()) scheduleOnGrid(s, nowMs);
+      if (timeUntil(nowMs, s.nextMeasureMs) <= sensor.standbyWakeMs() + kWakeMarginMs) {
+        sensor.wake(nowMs);
+        enterPhase(s, Phase::Running, nowMs);  // measures once the sensor is Ready and it is time
       }
       break;
 
@@ -146,6 +164,39 @@ void SensorManager::tickSlot(Slot& s, uint32_t nowMs) {
     case Phase::NoDriver:
       break;
   }
+}
+
+bool SensorManager::wantsStandby(const Slot& s, uint32_t nowMs) const {
+  if (!energySaving_ || s.phase != Phase::Running || s.sensor->state() != SensorState::Ready) return false;
+  const uint32_t wakeMs = s.sensor->standbyWakeMs();
+  return wakeMs > 0 && timeUntil(nowMs, s.nextMeasureMs) > wakeMs + kWakeMarginMs + kMinStandbyMs;
+}
+
+uint32_t SensorManager::msUntilDue(uint32_t nowMs) const {
+  uint32_t due = sleepplan::kNothingDue;
+  for (size_t i = 0; i < slotCount_; ++i) {
+    const Slot& s = slots_[i];
+    if (s.sensor == nullptr) continue;
+    uint32_t ms = 0;
+    switch (s.phase) {
+      case Phase::Disabled:
+      case Phase::NoDriver: continue;
+      case Phase::Starting:
+      case Phase::Measuring: break;
+      case Phase::Running:
+        if (s.sensor->state() != SensorState::Error && !wantsStandby(s, nowMs)) ms = timeUntil(nowMs, s.nextMeasureMs);
+        break;
+      case Phase::Standby: {
+        const uint32_t lead = s.sensor->standbyWakeMs() + kWakeMarginMs;
+        const uint32_t left = timeUntil(nowMs, s.nextMeasureMs);
+        ms = left > lead ? left - lead : 0;
+        break;
+      }
+      case Phase::WaitingRetry: ms = timeUntil(nowMs, s.retryAtMs); break;
+    }
+    if (ms < due) due = ms;
+  }
+  return due;
 }
 
 // With a synced clock and an interval that divides a day, measurements follow the UTC grid

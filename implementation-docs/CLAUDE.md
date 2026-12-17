@@ -32,7 +32,7 @@ PlatformIO isn't on PATH; use `~/.platformio/penv/bin/pio`.
 - **No unbounded waits:** every wait has a timeout, and nothing like `while (!sensor.ready())`. Drivers are state machines driven by `tick()`. Documented exception: `Adafruit_AHTX0::getEvent()` blocks ~80 ms. Keep the comment where it's called.
 - **Internal RAM is scarce, and not every MCU S2 has PSRAM.** ~11 KB static headroom with WiFi linked, and WiFi needs ~40 KB free heap at runtime (below that, WPA2 connections fail silently). Permanent buffers: small and static (e.g. the log ring is 16 lines; the full log is on the SD card). Anything large or long-lived goes to the SD card, not into RAM. Buffers for console commands, config edits and web requests: per call with `sysinfo::makeTemp<T>()` / `makeTempBuffer(n)` (freed automatically). Check `RAM:` in the build output and the `internal heap free` value logged when service mode opens.
 - **No heap churn on the measurement path:** use fixed-size structs, static ring buffers and `char[]`. No `String`, `std::vector`, `std::function` or `new`/`delete` after setup. ArduinoJson only for config import/export and the REST API; service-mode request handlers may use `String`/heap (the `WebServer` API needs it), the measurement path never.
-- **The main loop runs once per second** in normal and safe mode (fixed rate, `src/main.cpp`; 50 ms while BOOT is held or console input waits) and every 100 ms in service mode (HTTP/DNS are polled). Everything in it is driven by timestamps (`timeReached()`), never by counting passes; nothing may need to be polled faster than once per second. Anything time-critical gets its own task (like LMIC).
+- **The main loop runs once per second** in normal and safe mode (fixed rate, `src/main.cpp`; 50 ms while BOOT is held or console input waits; in energy saving mode 100 ms while measuring, then sleep) and every 100 ms in service mode (HTTP/DNS are polled). Everything in it is driven by timestamps (`timeReached()`), never by counting passes; nothing may need to be polled faster than once per second. Anything time-critical gets its own task (like LMIC).
 - **LMIC is owned by its own task:** all `LMIC_*` / `os_*` calls happen in the LMIC task, and everything else communicates with it through FreeRTOS queues.
 - **Time:** UTC internally (epoch seconds). Timezones only for display. Values recorded before the first time sync are flagged `kTimeUnsynced` (0x040), values with a time continued after a power loss `kTimeEstimated` (0x200).
 - **Raw values are never overwritten:** calibration produces a separate `Corrected` value, and aggregation a separate `Aggregated` value. Quality checks *flag* values, they don't drop them.
@@ -85,6 +85,16 @@ Items marked ⚠️ are derived from code or docs and not yet confirmed on hardw
 - `.local` names need mDNS; the captive DNS only sees normal DNS queries, and phones may bypass it (mobile data, VPN, private DNS).
 - `NetworkUDP::parsePacket()` returns 0 until the previous packet is fully read: call `clear()` after a partial read.
 - `table()` in `web/index.html` adds a "none" row when it gets no rows; remove it before appending rows yourself.
+
+## Energy saving mode (2026-12-17)
+Not yet confirmed on hardware (⚠️): everything that concerns the sleep itself.
+
+- `power.energySaving`: `sleepUntilDue()` in `src/main.cpp` ends each pass with a light sleep until `SensorManager::msUntilDue()` / `SdStore::msUntilDue()`. Anything new that needs regular work in this mode must be part of that calculation.
+- Light sleep, not deep sleep: RAM, pin levels and `esp_timer` (uptime, `millis()`) are kept, so there is no reboot, no new boot ID and no startup window per cycle. FreeRTOS ticks stand still.
+- Sensors that draw much power while idle implement `standbyWakeMs()` / `standby()` / `wake()`.
+- The SPS30 goes to idle, not to its sleep mode: a firmware without a wake-up sequence (rollback) couldn't start it again.
+- `SdStore::suspend()` unmounts on purpose; `status().mounted` stays true. The free space is only checked every 6 h, because it can read the whole FAT.
+- USB stops during light sleep, so the box stays awake while a USB host is connected.
 
 ## Code style
 - C++17, no exceptions, no RTTI. clang-format (config in repo). `-Wall -Wextra` clean.

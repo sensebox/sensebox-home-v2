@@ -76,6 +76,7 @@ Open the serial monitor at 115200 baud (`pio device monitor`). Commands are one 
 | `config-set name <name>` | Set the station name (max. 31 characters, spaces allowed). |
 | `config-set station location <lat, lon>` | Set the station's location, e.g. `51.0301, 7.8512` (decimal points required). Without a value it is removed. |
 | `config-set storage sdOnly <true\|false>` | Switch [SD card only](#sd-card-only) on or off. |
+| `config-set power energySaving <true\|false>` | Switch [energy saving](#energy-saving-battery-operation) on or off. |
 | `config-set uplinks devEui <hex>` | Set the LoRaWAN DevEUI: 16 hex digits, MSB first, exactly as shown in the TTN console. Upper/lower case and separators (`70 B3 D5 …`, `70:B3:…`) are accepted. Needs a `lorawan-cayenne` or `lorawan-compact` uplink in the config. |
 | `config-set uplinks joinEui <hex>` | Set the LoRaWAN JoinEUI (also accepted: `appEui`). Same format as the DevEUI. |
 | `appkey <hex>` | Store the LoRaWAN AppKey: 32 hex digits, MSB first, as in the TTN console. It is stored separately from the config and never printed; `status` only shows `set` or `missing`. |
@@ -172,7 +173,7 @@ The web page uses a small REST API, which tools can use too:
 | `GET /api/log` | the log lines saved before service mode (`before`) |
 | `GET /api/config` | stored config (no secrets), whether the AppKey is set, whether a restart is pending |
 | `POST /api/config` | store a complete config (JSON body) |
-| `POST /api/config/field` | `{"field": "name" \| "uplinks.devEui" \| "uplinks.joinEui" \| "station.location" \| "storage.sdOnly", "value": "…"}` |
+| `POST /api/config/field` | `{"field": "name" \| "uplinks.devEui" \| "uplinks.joinEui" \| "station.location" \| "storage.sdOnly" \| "power.energySaving", "value": "…"}` |
 | `POST /api/appkey` | `{"appKey": "<32 hex digits>"}` |
 | `POST /api/service-password` | `{"password": "..."}` (8–63 characters; write-only, applies after the restart) |
 | `POST /api/time` | `{"utc": <Unix seconds>}`: sets the clock, applies at once |
@@ -245,6 +246,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
   ],
   "storage": { "lowWatermarkPct": 10, "highWatermarkPct": 20, "minRetentionDays": 30, "sdOnly": false },
   "service": { "apTimeoutMin": 15, "idleExitSec": 60, "startupWindowSec": 120 },
+  "power": { "energySaving": false, "intervalSec": 600 },
   "deployment": { "lat": 51.03, "lon": 7.85, "heightAboveGround": 2.5 }
 }
 ```
@@ -259,6 +261,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | `uplinks` | no | List of data targets (max. 2). Empty = nothing is sent; the box only measures. |
 | `storage` | no | [SD card](#sd-card) settings. |
 | `service` | no | [Service mode](#service-mode) settings. |
+| `power` | no | [Energy saving](#energy-saving-battery-operation) settings. |
 | `deployment` | no | Free JSON object for installation metadata (location, mounting height, shield, …), max. 511 characters. `lat` and `lon` (decimal degrees, WGS84) are the station's location and are written into every measurement file; everything else is stored and exported, not interpreted by the firmware. |
 
 ### `station`
@@ -395,6 +398,13 @@ The field names (`temperature_1`, `analog_in_3`, …) are chosen to match TTN's 
 | `idleExitSec` | `60` | Service mode ends this many seconds after the last device left the network (counted once a device has joined), `0`–`3600` (`0` = off). |
 | `startupWindowSec` | `120` | Service mode at every start lasts this many seconds unless a device connects, `0`–`3600` (`0` = off). |
 
+### `power`
+
+| Field | Default | Description |
+|---|---|---|
+| `energySaving` | `false` | `true` = sleep between measurements, SD card only. See [Energy saving](#energy-saving-battery-operation). |
+| `intervalSec` | `600` | Measurement interval of **all** sensors while `energySaving` is on, `120`–`86400`. Replaces the `intervalSec` of the sensors. |
+
 ### Quality flags
 
 Every value carries a quality bitmask (`q=0x...` in the log). `0x000` means no remarks.
@@ -427,6 +437,22 @@ Each sensor can override them with parameters named `<prefix>.<field>`. Prefixes
 ```json
 { "slot": 0, "type": "hdc1080", "rh.saturatedAbove": 95, "temp.stuckCount": 60 }
 ```
+
+---
+
+## Energy saving (battery operation)
+
+With `power.energySaving` (web page: **Settings → Energy saving**) the box measures every sensor once per `power.intervalSec` (default: every 10 minutes) and sleeps in between.
+
+In each cycle the box starts the SPS30 31 s before the measurement, measures, writes to the SD card, and stops the SPS30 again. The SD card, the LED and the LoRa module are off while it sleeps.
+
+- **LoRaWAN is off.** Its settings and the AppKey are kept. The files contain the single measurements only, no 10-min means.
+- **PM values vary more**, because each one is a single reading instead of a 10-min mean.
+- **The LED is off** after the first sleep. Press BOOT briefly to see the status colour.
+- **[Service mode](#service-mode) works as usual:** hold BOOT for 3 s. It also still opens for 2 minutes after every start.
+- **No sleep while a computer is connected over USB**, or the connection would break. Measure the power consumption without a computer. If a sleeping box isn't recognised after plugging it in, press the reset button.
+- **Set the time in service mode.** There is no correction over LoRaWAN, and the clock is less accurate while sleeping, so check it now and then.
+- **SPS30 fan cleaning** is started by the firmware: in the first cycle after a start, then every `fanCleaningIntervalDays`. That cycle starts 12 s earlier.
 
 ---
 

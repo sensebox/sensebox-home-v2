@@ -43,7 +43,7 @@ const SensorConfig* StationConfig::sensorBySlot(uint8_t slot) const {
 }
 
 bool StationConfig::loRaWanActive() const {
-  if (storage.sdOnly) return false;
+  if (storage.sdOnly || power.energySaving) return false;
   for (uint8_t i = 0; i < uplinkCount; ++i) {
     if (isLoRaWan(uplinks[i].type)) return true;
   }

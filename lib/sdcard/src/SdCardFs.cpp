@@ -25,6 +25,13 @@ SPIClass g_spi(HSPI);  // the default SPI bus belongs to the LoRa radio
 void fullPath(const char* path, char* out, size_t cap) { snprintf(out, cap, "%s%s", kMount, path); }
 
 void power(bool on) {
+  if (!on) {
+    // A high signal line would keep feeding the card through its inputs.
+    for (const uint8_t pin : {PIN_SD_CS, PIN_SD_MOSI, PIN_SD_SCLK}) {
+      pinMode(pin, OUTPUT);
+      digitalWrite(pin, LOW);
+    }
+  }
   pinMode(PIN_SD_ENABLE, OUTPUT);
   digitalWrite(PIN_SD_ENABLE, on ? LOW : HIGH);
 }

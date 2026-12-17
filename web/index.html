@@ -98,6 +98,7 @@ the line <code># time synced: …</code> in the file converts them. Quality <cod
 <label for="name">Station name</label><div class="row"><input id="name" maxlength="31"><button data-field="name">Save</button></div>
 <label for="location">Location: latitude, longitude with decimal points, as copied from a map app (empty = none). Written into every new measurement file</label><div class="row"><input id="location" maxlength="40" placeholder="51.0301, 7.8512"><button data-field="station.location">Save</button></div>
 <label for="sdOnly">Data target</label><div class="row"><label class="check"><input id="sdOnly" type="checkbox">SD card only (LoRaWAN off, its settings are kept)</label><button id="saveSdOnly">Save</button></div>
+<label for="energySaving">Battery operation: one measurement per interval, the box sleeps in between. SD card only, LoRaWAN off (its settings are kept)</label><div class="row"><label class="check"><input id="energySaving" type="checkbox">Energy saving, one measurement every</label><input id="energyMin" type="number" min="2" max="1440" step="1" aria-label="Interval in minutes"><span>min</span><button id="saveEnergy">Save</button></div>
 <label for="devEui">LoRaWAN DevEUI (16 hex digits, as in TTN)</label><div class="row"><input id="devEui" maxlength="23"><button data-field="uplinks.devEui">Save</button></div>
 <label for="joinEui">LoRaWAN JoinEUI / AppEUI</label><div class="row"><input id="joinEui" maxlength="23"><button data-field="uplinks.joinEui">Save</button></div>
 <label for="appKey">LoRaWAN AppKey (32 hex digits; currently <span id="appKeyState">-</span>)</label><div class="row"><input id="appKey" maxlength="32" autocomplete="off"><button id="saveAppKey">Save</button></div>
@@ -153,7 +154,7 @@ async function loadStatus(){const st=await api('/api/status');serviceInfo(st.ser
 async function loadConfig(){const r=await api('/api/config');if(!r.config){$('cfgMsg').textContent='Error: '+r.error;return;}
  $('cfg').value=JSON.stringify(r.config,null,2);$('name').value=r.config.station.name;const u=(r.config.uplinks||[]).find(x=>x.type.startsWith('lorawan-'));
  const dep=r.config.deployment||{};$('location').value=typeof dep.lat==='number'&&typeof dep.lon==='number'?dep.lat+', '+dep.lon:'';
- $('sdOnly').checked=!!(r.config.storage||{}).sdOnly;lorawanOn=!!u&&!$('sdOnly').checked;
+ $('sdOnly').checked=!!(r.config.storage||{}).sdOnly;const pw=r.config.power||{};$('energySaving').checked=!!pw.energySaving;$('energyMin').value=(pw.intervalSec||600)/60;lorawanOn=!!u&&!$('sdOnly').checked&&!pw.energySaving;
  $('devEui').value=u?u.devEui:'';$('startupWin').value=r.config.service?r.config.service.startupWindowSec:'';$('joinEui').value=u?u.joinEui:'';$('appKeyState').textContent=r.appKeySet?'set':'not set';
  $('cfgMsg').textContent=r.differsFromRunning?'Stored configuration differs from the one that ran before: restart to apply.':'';}
 function fmtLog(lines){return lines.map(l=>'['+String(l.uptimeS).padStart(7)+'] '+l.level+' '+l.tag.padEnd(8)+' '+l.msg).join('\n')||'(empty)';}
@@ -213,6 +214,11 @@ $('saveStartupWin').onclick=async()=>{const v=$('startupWin').value.trim();
  const r=await api('/api/config');if(!r.config){show($('settingsMsg'),r);return;}
  r.config.service=r.config.service||{};r.config.service.startupWindowSec=+v;
  const res=await api('/api/config',JSON.stringify(r.config));show($('settingsMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();};
+$('saveEnergy').onclick=async()=>{const v=$('energyMin').value.trim();
+ if(!/^\d+$/.test(v)||+v<2||+v>1440){show($('settingsMsg'),{ok:false,error:'enter 2 to 1440 whole minutes'});return;}
+ const r=await api('/api/config');if(!r.config){show($('settingsMsg'),r);return;}
+ r.config.power={energySaving:$('energySaving').checked,intervalSec:+v*60};
+ const res=await api('/api/config',JSON.stringify(r.config));show($('settingsMsg'),res,'Saved. Restart to apply.');if(res.ok){await loadConfig();loadStatus();}};
 $('saveAppKey').onclick=async()=>{const res=await api('/api/appkey',{appKey:$('appKey').value.trim()});show($('settingsMsg'),res,'AppKey saved. Restart to apply.');if(res.ok){$('appKey').value='';loadConfig();}};
 $('saveSvcPw').onclick=async()=>{const res=await api('/api/service-password',{password:$('svcPw').value});
  show($('settingsMsg'),res,'Password saved. After the restart, join this WiFi with the new password.');if(res.ok){$('svcPw').value='';loadStatus();}};

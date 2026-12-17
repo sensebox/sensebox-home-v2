@@ -329,6 +329,25 @@ void test_sd_only_switches_lorawan_off_and_keeps_it() {
   expectRejected("{\"schemaVersion\":1,\"storage\":{\"sdOnly\":1}}", "storage.sdOnly");
 }
 
+void test_energy_saving() {
+  loadInto("{\"schemaVersion\":1,\"uplinks\":[{\"type\":\"lorawan-compact\",\"devEui\":\"70B3D57ED0001234\"}]}");
+  TEST_ASSERT_FALSE(g_cfg.power.energySaving);
+  TEST_ASSERT_EQUAL_UINT32(600, g_cfg.power.intervalSec);
+  g_cfg.power.energySaving = true;
+  g_cfg.power.intervalSec = 900;
+  char out[4096];
+  const size_t len = encode(g_cfg, out, sizeof(out));
+  const DecodeResult r = decode(out, len, g_cfg2);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+  TEST_ASSERT_TRUE(g_cfg2.power.energySaving);
+  TEST_ASSERT_EQUAL_UINT32(900, g_cfg2.power.intervalSec);
+  TEST_ASSERT_FALSE(g_cfg2.loRaWanActive());
+  TEST_ASSERT_EQUAL_STRING("70B3D57ED0001234", g_cfg2.uplinks[0].lorawan.devEui);
+  expectRejected("{\"schemaVersion\":1,\"power\":{\"energySaving\":1}}", "power.energySaving");
+  expectRejected("{\"schemaVersion\":1,\"power\":{\"intervalSec\":60}}", "power.intervalSec");
+  expectRejected("{\"schemaVersion\":1,\"power\":true}", "power");
+}
+
 void test_location_from_deployment() {
   loadInto("{\"schemaVersion\":1,\"deployment\":{\"lat\":51.0301,\"lon\":-7.5}}");
   TEST_ASSERT_TRUE(g_cfg.hasLocation);
@@ -360,6 +379,7 @@ int main() {
   RUN_TEST(test_migration_errors);
   RUN_TEST(test_decode_uses_migrations);
   RUN_TEST(test_sd_only_switches_lorawan_off_and_keeps_it);
+  RUN_TEST(test_energy_saving);
   RUN_TEST(test_location_from_deployment);
   RUN_TEST(test_removed_sd_switch_is_rejected);
   RUN_TEST(test_service_settings_default_and_roundtrip);

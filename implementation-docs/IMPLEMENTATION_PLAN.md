@@ -30,6 +30,7 @@ The plan sorts the work into an **Olpe MVP** (everything in phases 0–7) and **
 | SD card | **fixed part of the hardware**, always present (decision 2026-10-15; before: optional) | SD is the primary store; a missing or failing card is a hardware fault (health ERROR), measuring and sending continue; no `storage.sd` switch |
 | Temp/humidity sensor | **AM2315C** ([Adafruit 5182](https://www.adafruit.com/product/5182), AHT20 inside), replacing the SHT45 | AHT20 driver in the Olpe release; SHT4x and HDC1080 drivers move to phase 8 (§6, "AM2315C") |
 | Power | **mains** | no deep sleep, continuous SPS30 operation, the system clock runs continuously between syncs |
+| Battery operation | **optional energy saving mode, SD card only** (`power.energySaving`, decision 2026-12-17) | light sleep between measurements (default every 10 min), SPS30 and SD card off in between, no LoRaWAN. Olpe stays on mains with the mode off |
 | Intervals | **measure every 60 s, upload every 10 min** | defaults in the config |
 | Time grid | **measurements and windows on the UTC clock** (decision 2026-10-16) | once synced: measurements every full minute, windows end XX:00, XX:10, …; per-box send delay 0–120 s from the DevEUI against gateway collisions |
 | Olpe frame format | **`lorawan-compact`** (decision 2026-10-16) | port 2, fixed layout: window end (uint32 Unix s) + values in `channels` order, no channel/type bytes, 15 B instead of 23 B Cayenne. Needs the custom TTN formatter `tools/ttn-uplink-formatter.js`, which emits Cayenne-style field names so the OSeM `cayenne-lpp` profile keeps working (with gateway time; accepted for now). `lorawan-cayenne` stays for other stations |
@@ -628,7 +629,7 @@ Cayenne frames carry no timestamp, and the OSeM integration uses the arrival tim
 - 5 V supply via the adapter board, I2C at 100 kHz.
 - Start the measurement, wait 30 s warm-up (`Q_WARMUP`), then poll `read_data_ready` every second, never block.
 - Automatic fan cleaning every 4 days (configurable). Read and log the device status register (fan/laser errors).
-- Optionally (phase 8): a duty-cycled mode (sleep between measurements) to extend lifetime and reduce power, with an adjusted warm-up.
+- Duty-cycled in energy saving mode: measurement stopped between two values, 30 s warm-up before each one, fan cleaning started by the driver.
 
 ### AM2315C (temperature / humidity)
 [Adafruit 5182](https://www.adafruit.com/product/5182): an **AHT20** chip in a 98 mm encased probe on a 50 cm cable.
@@ -801,7 +802,7 @@ Every phase ends with something running on real hardware. Phases 0–7 make up t
 6. Generic HTTP/MQTT uplink for custom endpoints
 7. LoRaWAN downlink commands, status frame
 8. Metadata model sync with openSenseMap / openSenseLab (SOSA/SSN)
-9. Battery / low-power mode (deep sleep, duty-cycled SPS30), together with the BMS hardware
+9. Battery operation: the energy saving mode exists for SD card only (2026-12-17). Open: LoRaWAN in this mode, battery level (MAX17048), BMS hardware
 10. 30-day soak test as a standing release gate
 11. SHT4x driver (the HDC1080 driver already exists, added 2026-10-13 for bench testing) and `tools/sd_backfill.py` (upload SD data to fill OSeM gaps)
 12. Optional: LoRaWAN session persistence across reboots, or a switch to RadioLib (session persistence built in, SX126x radios)

@@ -29,6 +29,7 @@
 #include "SerialConsole.h"
 #include "ServiceMode.h"
 #include "SinkFanout.h"
+#include "SleepPlan.h"
 #include "StationConfig.h"
 #include "StatusCapture.h"
 #include "StatusLed.h"
@@ -51,6 +52,9 @@ constexpr const char* kTag = "main";
 constexpr uint32_t kLoopPeriodMs = 1000;
 constexpr uint32_t kFastLoopPeriodMs = 50;
 constexpr uint32_t kServiceLoopPeriodMs = 100;
+// Energy saving mode: short passes while a measurement runs, so the box sleeps again sooner.
+constexpr uint32_t kEnergySavingLoopPeriodMs = 100;
+constexpr uint32_t kLedOffMs = 250;  // the LED task draws every 100 ms
 constexpr uint32_t kStatusLogIntervalMs = 5u * 60u * 1000u;
 
 uint64_t uptimeMs() { return sysinfo::uptimeMs(); }
@@ -165,6 +169,13 @@ void logSensorBus() {
 }
 
 void startUplinks() {
+  if (g_config.power.energySaving) {
+    board::setRadioPower(false);
+    g_health.setStatus(g_health.add("lorawan"), ComponentStatus::Disabled);
+    LOGI(kTag, "energy saving: measuring every %lu s to the SD card, LoRaWAN is switched off (power.energySaving)",
+         static_cast<unsigned long>(g_config.power.intervalSec));
+    return;
+  }
   if (g_config.storage.sdOnly) {
     g_health.setStatus(g_health.add("lorawan"), ComponentStatus::Disabled);
     LOGI(kTag, "SD card only: LoRaWAN is switched off (storage.sdOnly)");
@@ -262,6 +273,41 @@ void waitForNextPass(uint32_t passStartMs, uint32_t periodMs) {
 
 bool wantsFastLoop() {
   return g_serviceRequested || g_button.pressed() || board::serviceButtonPressed() || Serial.available() > 0;
+}
+
+// End of a pass in energy saving mode: sleeps until the next sensor (or SD card retry) is due.
+// Stays awake while the button, the console or a computer on USB needs the box (sleeping would
+// cut the USB connection), and while a fresh firmware is being checked.
+void sleepUntilDue(uint32_t passStartMs) {
+  if (wantsFastLoop() || g_selfTest.running() || board::usbHostConnected()) {
+    if (g_led.mode() == StatusLed::Mode::Off) g_led.setMode(StatusLed::Mode::Health);
+    waitForNextPass(passStartMs, wantsFastLoop() ? kFastLoopPeriodMs : kLoopPeriodMs);
+    return;
+  }
+  if (sleepplan::durationMs(g_sensors.msUntilDue(millis())) == 0) {
+    waitForNextPass(passStartMs, kEnergySavingLoopPeriodMs);
+    return;
+  }
+  g_sd.suspend(millis());
+  // The LED keeps its last colour by itself. It stays off from the first sleep on.
+  if (g_led.mode() != StatusLed::Mode::Off) {
+    g_led.setMode(StatusLed::Mode::Off);
+    vTaskDelay(pdMS_TO_TICKS(kLedOffMs));
+  }
+
+  const uint32_t nowMs = millis();
+  const uint32_t sensorsMs = g_sensors.msUntilDue(nowMs);
+  const uint32_t sdMs = g_sd.msUntilDue(nowMs);
+  const uint32_t sleepMs = sleepplan::durationMs(sensorsMs < sdMs ? sensorsMs : sdMs);
+  if (sleepMs == 0) {
+    waitForNextPass(passStartMs, kEnergySavingLoopPeriodMs);
+    return;
+  }
+  LOGD(kTag, "sleeping %lu ms", static_cast<unsigned long>(sleepMs));
+  sysinfo::breadcrumb("sleep");
+  const bool slept = board::lightSleep(sleepMs);
+  sysinfo::breadcrumb("loop");
+  if (!slept) waitForNextPass(millis(), kEnergySavingLoopPeriodMs);
 }
 
 // Service mode at start (service.startupWindowSec): after every start, i.e. power-on, reset button,
@@ -371,6 +417,8 @@ void setup() {
     sdOptions.hasLocation = g_config.hasLocation;
     sdOptions.lat = g_config.lat;
     sdOptions.lon = g_config.lon;
+    // Little is written then, and determining the free space costs time awake.
+    if (g_config.power.energySaving) sdOptions.janitorIntervalMs = 6u * 3600u * 1000u;
     logger::addSink(&g_sd);
     g_sd.begin(sdOptions, millis());
 
@@ -429,5 +477,9 @@ void loop() {
   g_led.poll(nowMs);
   periodicStatusLog(nowMs);
 
+  if (g_config.power.energySaving && !g_app.safeMode) {
+    sleepUntilDue(nowMs);
+    return;
+  }
   waitForNextPass(nowMs, wantsFastLoop() ? kFastLoopPeriodMs : kLoopPeriodMs);
 }

@@ -100,6 +100,7 @@ Field fieldFromPath(const char* group, const char* key) {
   if (equalsIgnoreCase(group, "station") && equalsIgnoreCase(key, "name")) return Field::Name;
   if (equalsIgnoreCase(group, "station") && equalsIgnoreCase(key, "location")) return Field::Location;
   if (equalsIgnoreCase(group, "storage") && equalsIgnoreCase(key, "sdOnly")) return Field::SdOnly;
+  if (equalsIgnoreCase(group, "power") && equalsIgnoreCase(key, "energySaving")) return Field::EnergySaving;
   if (equalsIgnoreCase(group, "uplinks") || equalsIgnoreCase(group, "lorawan")) {
     if (equalsIgnoreCase(key, "devEui")) return Field::LoRaWanDevEui;
     if (equalsIgnoreCase(key, "joinEui") || equalsIgnoreCase(key, "appEui")) return Field::LoRaWanJoinEui;
@@ -139,13 +140,14 @@ bool setField(StationConfig& cfg, Field field, const char* value, char* err, siz
       return true;
     }
     case Field::Location: return setLocation(cfg, value, err, errLen);
-    case Field::SdOnly: {
+    case Field::SdOnly:
+    case Field::EnergySaving: {
       const bool on = equalsIgnoreCase(value, "true");
       if (!on && !equalsIgnoreCase(value, "false")) {
-        snprintf(err, errLen, "sdOnly must be true or false");
+        snprintf(err, errLen, "%s must be true or false", field == Field::SdOnly ? "sdOnly" : "energySaving");
         return false;
       }
-      cfg.storage.sdOnly = on;
+      (field == Field::SdOnly ? cfg.storage.sdOnly : cfg.power.energySaving) = on;
       return true;
     }
     case Field::Unknown: break;

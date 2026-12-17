@@ -119,6 +119,15 @@ struct ServiceConfig {
   uint16_t startupWindowSec = 120;
 };
 
+// Battery operation: one measurement of all sensors per interval, the box sleeps in between.
+// Measurements go to the SD card only; LoRaWAN stays off, its settings stay stored.
+struct PowerConfig {
+  bool energySaving = false;
+  // Replaces the intervalSec of every sensor while energySaving is on. The minimum leaves room
+  // for the warm-up and fan cleaning of the SPS30.
+  uint32_t intervalSec = 600;
+};
+
 struct StationConfig {
   uint16_t schemaVersion = kSchemaVersion;
   char name[kNameLen] = {};
@@ -129,6 +138,7 @@ struct StationConfig {
   uint8_t uplinkCount = 0;
   StorageConfig storage;
   ServiceConfig service;
+  PowerConfig power;
   // Free-form deployment metadata (location, mounting height, shield, ...) as compact JSON.
   char deploymentJson[kDeploymentJsonLen] = "{}";
   // deployment.lat / deployment.lon (WGS84 degrees), derived from deploymentJson when decoding.
@@ -137,7 +147,8 @@ struct StationConfig {
   double lon = 0.0;
 
   const SensorConfig* sensorBySlot(uint8_t slot) const;
-  // True if a LoRaWAN uplink is configured and not switched off by storage.sdOnly.
+  // True if a LoRaWAN uplink is configured and not switched off by storage.sdOnly or
+  // power.energySaving.
   bool loRaWanActive() const;
 };
 

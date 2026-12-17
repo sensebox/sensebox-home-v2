@@ -96,6 +96,7 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     Serial.println("  config-set name <name>             station name");
     Serial.println("  config-set station location <lat, lon>  e.g. 51.0301, 7.8512 (empty = remove)");
     Serial.println("  config-set storage sdOnly <true|false>  SD card only, LoRaWAN off");
+    Serial.println("  config-set power energySaving <true|false>  measure every 10 min, sleep in between, LoRaWAN off");
     Serial.println("  config-set uplinks devEui <hex>    LoRaWAN DevEUI (16 hex digits, as in TTN)");
     Serial.println("  config-set uplinks joinEui <hex>   LoRaWAN JoinEUI / AppEUI");
     Serial.println("  appkey <32 hex>                    store the LoRaWAN AppKey (MSB first); never printed");
@@ -216,6 +217,10 @@ void SerialConsole::printStatus(uint32_t nowMs) {
     printLatestValues(s.slot);
   }
 
+  if (app_.config.power.energySaving) {
+    Serial.printf("energy saving: one measurement every %lu s, LoRaWAN is switched off; no sleep while USB is connected\n",
+                  static_cast<unsigned long>(app_.config.power.intervalSec));
+  }
   if (app_.config.storage.sdOnly) Serial.println("SD card only: LoRaWAN is switched off");
   const LmicTransport::Status ls = app_.lora.status(nowMs);
   Serial.printf("lorawan: %s, AppKey %s, join attempts %lu, uplinks %lu, downlinks %lu, SF%u, RSSI %d, SNR %d, budget %ld ms\n",

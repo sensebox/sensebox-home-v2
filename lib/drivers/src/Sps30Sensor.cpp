@@ -11,6 +11,8 @@ namespace {
 constexpr const char* kTag = "sps30";
 constexpr uint32_t kWarmupMs = 30000;
 constexpr uint32_t kPollIntervalMs = 200;
+// A fan cleaning takes 10 s; the warm-up starts over afterwards.
+constexpr uint32_t kFanCleaningMs = 12000;
 // Read the device status register every N measurements (fan / laser / speed warnings).
 constexpr uint32_t kStatusCheckEvery = 10;
 constexpr uint32_t kStatusSpeedWarning = 1u << 21;
@@ -62,6 +64,7 @@ void Sps30Sensor::start(uint32_t nowMs) {
   state_ = SensorState::Initializing;
   error_ = SensorError::None;
   hasResult_ = false;
+  autoCleaningOff_ = false;  // switched on again below
 
   // A stop first, in case the sensor is still measuring from before a reboot of the MCU.
   sps_.stopMeasurement();
@@ -85,6 +88,49 @@ void Sps30Sensor::start(uint32_t nowMs) {
   state_ = SensorState::WarmingUp;
   LOGI(kTag, "started, serial %s, fan cleaning every %lu days, warming up", serial_,
        static_cast<unsigned long>(fanCleaningDays_));
+}
+
+bool Sps30Sensor::fanCleaningDue() const {
+  return fanCleaningDays_ > 0 && (!cleanedOnce_ || sinceCleaningS_ / 86400u >= fanCleaningDays_);
+}
+
+uint32_t Sps30Sensor::standbyWakeMs() const { return kWarmupMs + (fanCleaningDue() ? kFanCleaningMs : 0); }
+
+// The sensor's own cleaning timer isn't reliable if the measurement only runs now and then, and a
+// cleaning could fall into a measurement. So it is switched off, and wake() cleans the fan when
+// due: in the first cycle after a start (the time of the last cleaning is unknown then) and every
+// fanCleaningIntervalDays after that.
+// NOTE: blocks ~20 ms (40 ms the first time).
+void Sps30Sensor::standby(uint32_t nowMs) {
+  int16_t err = sps_.stopMeasurement();
+  if (err != 0) return fail(SensorError::CommError, err, "stop measurement");
+  if (fanCleaningDays_ > 0 && !autoCleaningOff_) {
+    err = sps_.writeAutoCleaningInterval(0);
+    if (err != 0) return fail(SensorError::CommError, err, "disable auto cleaning");
+    autoCleaningOff_ = true;
+  }
+  if (cleanedOnce_) sinceCleaningS_ += (nowMs - lastStandbyMs_) / 1000u;
+  lastStandbyMs_ = nowMs;
+  state_ = SensorState::Standby;
+  LOGD(kTag, "standby");
+}
+
+// NOTE: blocks ~20 ms (25 ms with fan cleaning).
+void Sps30Sensor::wake(uint32_t nowMs) {
+  const bool clean = fanCleaningDue();
+  const uint32_t wakeMs = standbyWakeMs();
+  int16_t err = sps_.startMeasurement(SPS30_OUTPUT_FORMAT_OUTPUT_FORMAT_FLOAT);
+  if (err != 0) return fail(SensorError::CommError, err, "start measurement");
+  if (clean) {
+    err = sps_.startFanCleaning();
+    if (err != 0) return fail(SensorError::CommError, err, "start fan cleaning");
+    cleanedOnce_ = true;
+    sinceCleaningS_ = 0;
+    lastStandbyMs_ = nowMs;
+    LOGI(kTag, "fan cleaning");
+  }
+  warmupUntilMs_ = nowMs + wakeMs;
+  state_ = SensorState::WarmingUp;
 }
 
 void Sps30Sensor::tick(uint32_t nowMs) {

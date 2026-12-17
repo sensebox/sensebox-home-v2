@@ -75,6 +75,11 @@ class SdStore : public MeasurementSink, public LogSink {
   void tick(uint32_t nowMs);
   // Writes everything buffered now, e.g. right before a restart.
   void flushNow(uint32_t nowMs);
+  // Energy saving mode, before the box sleeps: writes everything and switches the card off. It is
+  // mounted again by itself when there is something to write. Does nothing if not mounted.
+  void suspend(uint32_t nowMs);
+  // Milliseconds until tick() has something to do; 0 while the card is mounted.
+  uint32_t msUntilDue(uint32_t nowMs) const;
   // The end of the current log file (flushes first): up to cap-1 bytes, starting at a line
   // boundary, 0-terminated. The full log lives on the card; RAM only keeps the newest lines.
   // Returns the length, 0 if the card isn't mounted. Main loop only.
@@ -88,7 +93,9 @@ class SdStore : public MeasurementSink, public LogSink {
  private:
   enum class State : uint8_t { Off, Unmounted, Mounted };
 
-  void tryMount(uint32_t nowMs);
+  void tryMount(uint32_t nowMs, bool resuming = false);
+  void resume(uint32_t nowMs);
+  bool writePending() const;
   void fail(const char* what, uint32_t nowMs);
   bool flushData();
   bool flushLog();
@@ -108,6 +115,7 @@ class SdStore : public MeasurementSink, public LogSink {
   Options opt_;
   State state_ = State::Off;
   bool everMounted_ = false;
+  bool suspended_ = false;  // state_ is Unmounted on purpose, see suspend()
   bool timeSet_ = false;
 
   char* dataBuf_ = nullptr;

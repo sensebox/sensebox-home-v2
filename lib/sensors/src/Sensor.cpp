@@ -11,6 +11,7 @@ const char* sensorStateName(SensorState s) {
     case SensorState::Measuring: return "measuring";
     case SensorState::Error: return "error";
     case SensorState::Disabled: return "disabled";
+    case SensorState::Standby: return "standby";
   }
   return "unknown";
 }
