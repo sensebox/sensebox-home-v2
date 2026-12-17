@@ -61,7 +61,7 @@ struct SnapshotLogLine {
 
 struct StatusSnapshot {
   static constexpr uint32_t kMagic = 0x53425353;  // "SBSS"
-  static constexpr uint16_t kVersion = 1;
+  static constexpr uint16_t kVersion = 2;
   static constexpr size_t kMaxComponents = 10;
   static constexpr size_t kMaxSensors = 8;
   static constexpr size_t kMaxValues = 16;
@@ -91,6 +91,8 @@ struct StatusSnapshot {
   SnapshotSensor sensors[kMaxSensors];
   uint8_t valueCount;
   SnapshotValue values[kMaxValues];
+  float rain24hMm;
+  uint32_t rain24hCoveredS;  // measured part of the last 24 hours, 0 = no rain gauge
   SnapshotLoRaWan lorawan;
   uint8_t logCount;
   SnapshotLogLine log[kMaxLogLines];  // oldest first
@@ -112,6 +114,10 @@ void copyText(char* dst, size_t cap, const char* src);
 // JSON for the service web UI. `withLog` adds the log lines. Returns the length, 0 if `cap`
 // is too small (then `buf` is an empty string).
 size_t toJson(const StatusSnapshot& s, char* buf, size_t cap, bool withLog);
+
+// JSON for the weather page: only the station name, the measured values (each with its age in seconds
+// and `ok` = false if a quality check found it wrong) and the state of each sensor. Return value as toJson().
+size_t valuesToJson(const StatusSnapshot& s, bool live, char* buf, size_t cap);
 
 uint32_t crc32(const void* data, size_t len);
 

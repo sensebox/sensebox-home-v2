@@ -156,6 +156,68 @@ void test_full_snapshot_json_fits_service_buffer() {
   TEST_ASSERT_TRUE(snapshot::toJson(g_snap, g_json, 6144 - 400, false) > 0);
 }
 
+void test_values_json() {
+  snapshot::clear(g_snap);
+  snapshot::copyText(g_snap.stationName, sizeof(g_snap.stationName), "Dach \"Nord\"");
+  g_snap.uptimeS = 500;
+  g_snap.utc = 1800000000;
+  g_snap.valueCount = 3;
+  g_snap.sensorCount = 1;
+  g_snap.sensors[0].slot = 2;
+  snapshot::copyText(g_snap.sensors[0].type, sizeof(g_snap.sensors[0].type), "sps30");
+  snapshot::copyText(g_snap.sensors[0].state, sizeof(g_snap.sensors[0].state), "warming_up");
+  snapshot::copyText(g_snap.values[0].phenomenon, sizeof(g_snap.values[0].phenomenon), "air_temperature");
+  g_snap.values[0].value = 20.5f;
+  g_snap.values[0].timestamp = 1800000000 - 12;
+  g_snap.values[1].timestamp = 470;  // measured before the clock was set
+  g_snap.values[1].quality = quality::kTimeUnsynced;
+  g_snap.values[2].timestamp = 1800000005;  // clock was corrected backwards
+  g_snap.values[2].quality = quality::kSpike;
+
+  TEST_ASSERT_TRUE(snapshot::valuesToJson(g_snap, true, g_json, sizeof(g_json)) > 0);
+  JsonDocument doc;
+  TEST_ASSERT_TRUE(deserializeJson(doc, g_json) == DeserializationError::Ok);
+  TEST_ASSERT_EQUAL_STRING("Dach \"Nord\"", doc["station"]);
+  TEST_ASSERT_TRUE(doc["live"].as<bool>());
+  TEST_ASSERT_EQUAL_STRING("air_temperature", doc["values"][0]["phenomenon"]);
+  TEST_ASSERT_EQUAL_FLOAT(20.5f, doc["values"][0]["value"].as<float>());
+  TEST_ASSERT_EQUAL(12, doc["values"][0]["ageS"].as<int>());
+  TEST_ASSERT_TRUE(doc["values"][0]["ok"].as<bool>());
+  TEST_ASSERT_EQUAL(30, doc["values"][1]["ageS"].as<int>());
+  TEST_ASSERT_TRUE(doc["values"][1]["ok"].as<bool>());
+  TEST_ASSERT_EQUAL(0, doc["values"][2]["ageS"].as<int>());
+  TEST_ASSERT_FALSE(doc["values"][2]["ok"].as<bool>());
+
+  TEST_ASSERT_EQUAL(2, doc["sensors"][0]["slot"].as<int>());
+  TEST_ASSERT_EQUAL_STRING("sps30", doc["sensors"][0]["type"]);
+  TEST_ASSERT_EQUAL_STRING("warming_up", doc["sensors"][0]["state"]);
+  TEST_ASSERT_TRUE(doc["rain24h"].isNull());  // no rain gauge
+
+  g_snap.rain24hMm = 12.5f;
+  g_snap.rain24hCoveredS = 86400;
+  TEST_ASSERT_TRUE(snapshot::valuesToJson(g_snap, true, g_json, sizeof(g_json)) > 0);
+  deserializeJson(doc, g_json);
+  TEST_ASSERT_EQUAL_FLOAT(12.5f, doc["rain24h"]["mm"].as<float>());
+  TEST_ASSERT_EQUAL(86400, doc["rain24h"]["coveredS"].as<int>());
+
+  // Worst case fits into the 3 KB buffer of GET /api/values.
+  memset(g_snap.stationName, '"', sizeof(g_snap.stationName) - 1);
+  g_snap.valueCount = StatusSnapshot::kMaxValues;
+  for (auto& v : g_snap.values) {
+    snapshot::copyText(v.phenomenon, sizeof(v.phenomenon), "relative_humidity");
+    snapshot::copyText(v.unit, sizeof(v.unit), "µg/m³");
+    v.value = -123.45678f;
+    v.timestamp = 0;
+    v.quality = 0;
+  }
+  g_snap.sensorCount = StatusSnapshot::kMaxSensors;
+  for (auto& x : g_snap.sensors) {
+    memset(x.type, 't', sizeof(x.type) - 1);
+    memset(x.state, 's', sizeof(x.state) - 1);
+  }
+  TEST_ASSERT_TRUE(snapshot::valuesToJson(g_snap, false, g_json, 3072) > 0);
+}
+
 void test_latest_values() {
   LatestValues latest;
   latest.onMeasurement(make(0, Phenomenon::AirTemperature, 20.0f, 60, ValueKind::Raw));
@@ -181,6 +243,7 @@ int main() {
   RUN_TEST(test_copy_text_truncates);
   RUN_TEST(test_json);
   RUN_TEST(test_full_snapshot_json_fits_service_buffer);
+  RUN_TEST(test_values_json);
   RUN_TEST(test_latest_values);
   return UNITY_END();
 }

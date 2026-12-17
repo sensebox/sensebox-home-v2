@@ -4,6 +4,7 @@
 #include "Health.h"
 #include "LatestValues.h"
 #include "LmicTransport.h"
+#include "RainTotal.h"
 #include "SdStore.h"
 #include "SelfTest.h"
 #include "SensorManager.h"
@@ -17,6 +18,7 @@ struct App {
   config::StationConfig& config;
   SensorManager& sensors;
   const LatestValues& latest;  // most recent value per sensor and phenomenon
+  const RainTotal& rain;       // last 24 hours
   LmicTransport& lora;
   SdStore& storage;
   const WifiStation& wifi;

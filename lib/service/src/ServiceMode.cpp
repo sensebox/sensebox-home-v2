@@ -38,6 +38,9 @@ constexpr uint32_t kMinHeapForSd = 16000;
 // Live: below this the measurements come first and requests are refused. A request takes the
 // response buffer plus the JSON document, ~14 KB together.
 constexpr uint32_t kMinHeapLive = 18000;
+// The weather page polls only the values, which takes ~5 KB together.
+constexpr uint32_t kMinHeapValues = 10000;
+constexpr size_t kValuesSize = 3072;
 constexpr const char* kUser = "admin";
 constexpr const char* kRealm = "senseBox";
 constexpr const char* kPostHeader = "X-SenseBox";
@@ -119,8 +122,8 @@ void sendSmallError(const char* msg, int code = 400) {
   sendJson(code, json, static_cast<size_t>(n));
 }
 
-bool enoughHeap() {
-  if (!live() || sysinfo::freeHeap() >= kMinHeapLive) return true;
+bool enoughHeap(uint32_t needed = kMinHeapLive) {
+  if (!live() || sysinfo::freeHeap() >= needed) return true;
   LOGW(kTag, "web request refused: only %lu bytes of heap free", static_cast<unsigned long>(sysinfo::freeHeap()));
   sendSmallError("not enough memory right now, try again", 503);
   return false;
@@ -181,7 +184,35 @@ bool readBody(JsonDocument& doc) {
 
 // ---- handlers ------------------------------------------------------------------------
 
+// Open to everybody in the network and no activity: it may stay open on a wall display.
+void handleWeather() {
+  g.server->sendHeader("Cache-Control", "no-store");
+  g.server->send_P(200, "text/html; charset=utf-8", webui::weatherHtml(), webui::weatherHtmlLen());
+}
+
+void handleValues() {
+  if (!enoughHeap(kMinHeapValues)) return;
+  const StatusSnapshot* snap = currentStatus();
+  if (snap == nullptr) {
+    sendSmallError("no values available", 404);
+    return;
+  }
+  auto buf = sysinfo::makeTempBuffer(kValuesSize);
+  if (outOfMemory(buf)) return;
+  const size_t len = snapshot::valuesToJson(*snap, live(), buf.get(), kValuesSize);
+  if (len == 0) {
+    sendSmallError("values too large", 500);
+    return;
+  }
+  sendJson(200, buf.get(), len);
+}
+
 void handleIndex() {
+  if (g.options.wifi != nullptr && g.options.wifi->hasWeatherName() &&
+      wifinames::isLocalHost(g.server->hostHeader().c_str(), WifiStation::kWeatherHost)) {
+    handleWeather();
+    return;
+  }
   g.lastActivityMs = millis();
   g.server->sendHeader("Cache-Control", "no-store");
   g.server->send_P(200, "text/html; charset=utf-8", webui::indexHtml(), webui::indexHtmlLen());
@@ -783,7 +814,9 @@ bool ServiceMode::begin(const Options& options) {
 
   g.server = new WebServer(80);
   g.server->on("/", HTTP_GET, handleIndex);
+  g.server->on("/wetter", HTTP_GET, handleWeather);
   g.server->on("/api/status", HTTP_GET, handleStatus);
+  g.server->on("/api/values", HTTP_GET, handleValues);
   route("/api/log", HTTP_GET, handleLog);
   route("/api/config", HTTP_GET, handleGetConfig);
   route("/api/config", HTTP_POST, handlePostConfig);

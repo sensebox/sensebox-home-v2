@@ -14,7 +14,7 @@
 //                SD card files and firmware upload block the main loop and need a lot of RAM, so
 //                they are refused here; the page offers a restart into Maintenance for them.
 //
-// In the user's WiFi (Maintenance, Live) only the page and GET /api/status are open. Everything
+// In the user's WiFi (Maintenance, Live) only the pages, GET /api/status and GET /api/values are open. Everything
 // else needs HTTP digest authentication (user "admin", the service password), and every POST the
 // header "X-SenseBox: 1", which other web sites can't make a browser send.
 //
@@ -30,6 +30,8 @@
 //
 // REST API (all JSON):
 //   GET  /api/status        service info + snapshot (without log)
+//   GET  /api/values        station name and measured values only, for the weather page (/wetter,
+//                           also http://wetter.local/)
 //   GET  /api/log           log before service mode (from the snapshot)
 //   GET  /api/config        stored config (no secrets), appKeySet, differsFromRunning
 //   POST /api/config        complete config JSON

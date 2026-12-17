@@ -112,6 +112,17 @@ uint32_t nextBootId() {
   return id;
 }
 
+size_t loadRain(void* out, size_t cap) {
+  Ns ns(kSysNs, true);
+  if (!ns.ok() || !ns->isKey("rain") || ns->getBytesLength("rain") > cap) return 0;
+  return ns->getBytes("rain", out, cap);
+}
+
+bool saveRain(const void* data, size_t len) {
+  Ns ns(kSysNs, false);
+  return ns.ok() && ns->putBytes("rain", data, len) == len;
+}
+
 bool loadIdentity(DeviceIdentity& out) {
   out = DeviceIdentity{};
   Ns ns(kFactoryNs, true, kFactoryPartition);

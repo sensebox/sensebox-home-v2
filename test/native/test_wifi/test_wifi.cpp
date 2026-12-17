@@ -171,6 +171,20 @@ void test_network_list_is_sorted_and_unique() {
   for (size_t i = 1; i < l.count(); ++i) TEST_ASSERT_TRUE(l.at(i - 1).rssi >= l.at(i).rssi);
 }
 
+void test_local_host_header() {
+  using wifinames::isLocalHost;
+  TEST_ASSERT_TRUE(isLocalHost("wetter.local", "wetter"));
+  TEST_ASSERT_TRUE(isLocalHost("Wetter.LOCAL:80", "wetter"));
+  TEST_ASSERT_TRUE(isLocalHost("wetter.local.", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost("sensebox.local", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost("wetter", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost("wetter.localhost", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost("wetter2.local", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost("192.168.2.180", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost("", "wetter"));
+  TEST_ASSERT_FALSE(isLocalHost(nullptr, "wetter"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_box_without_setup_opens_the_access_point);
@@ -184,6 +198,7 @@ int main() {
   RUN_TEST(test_timer_wrap);
   RUN_TEST(test_credentials);
   RUN_TEST(test_unique_hostname);
+  RUN_TEST(test_local_host_header);
   RUN_TEST(test_network_list_is_sorted_and_unique);
   return UNITY_END();
 }

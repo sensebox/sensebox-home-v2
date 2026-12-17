@@ -100,6 +100,32 @@ void WifiStation::startServices() {
     LOGW(kTag, "could not set the host name, using %s.local", uniqueHost_);
   }
   MDNS.addService("http", "tcp", 80);
+  claimWeatherName();
+}
+
+void WifiStation::claimWeatherName() {
+  // The user may have given the box itself this name; then it leads to the normal page.
+  if (strcasecmp(wantedHost_, kWeatherHost) == 0) return;
+  esp_ip4_addr_t other{};
+  if (mdns_query_a(kWeatherHost, kMdnsQueryMs, &other) == ESP_OK) {
+    LOGI(kTag, "%s.local is already used in this network, the weather page is only at /wetter", kWeatherHost);
+    return;
+  }
+  weatherName_ = true;
+}
+
+// mDNS treats the second name like another host, whose address it has to be told.
+void WifiStation::announceWeatherName() {
+  if (!weatherName_) return;
+  mdns_ip_addr_t addr{};
+  addr.addr.type = ESP_IPADDR_TYPE_V4;
+  addr.addr.u_addr.ip4.addr = static_cast<uint32_t>(WiFi.localIP());
+  if (mdns_hostname_exists(kWeatherHost)) {
+    mdns_delegate_hostname_set_address(kWeatherHost, &addr);
+  } else if (mdns_delegate_hostname_add(kWeatherHost, &addr) != ESP_OK) {
+    LOGW(kTag, "could not announce %s.local, the weather page is only at /wetter", kWeatherHost);
+    weatherName_ = false;
+  }
 }
 
 WifiLink::Event WifiStation::tick(uint32_t nowMs) {
@@ -110,11 +136,13 @@ WifiLink::Event WifiStation::tick(uint32_t nowMs) {
     case WifiLink::Event::Connected: {
       health_.reportSuccess(healthId_, clock_.nowUtc());
       startServices();
+      announceWeatherName();
       char host[MDNS_NAME_BUF_LEN];
       char addr[16];
       hostname(host, sizeof(host));
       ip(addr, sizeof(addr));
       LOGI(kTag, "connected: http://%s.local/ or http://%s/, RSSI %d dBm", host, addr, rssi());
+      if (weatherName_) LOGI(kTag, "weather page: http://%s.local/", kWeatherHost);
       LOGI(kTag, "heap free %lu, largest block %lu", static_cast<unsigned long>(sysinfo::freeHeap()),
            static_cast<unsigned long>(sysinfo::largestFreeBlock()));
       break;

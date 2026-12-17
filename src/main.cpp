@@ -87,6 +87,8 @@ class MeasurementLog : public MeasurementSink {
 SerialLogSink g_serialLog;
 MeasurementLog g_measurementLog;
 LatestValues g_latest;  // for the status snapshot taken before service mode
+RainTotal g_rain(uptimeS);
+bool g_rainLoaded = false;
 
 Clock g_clock(uptimeMs);
 HealthRegistry g_health(uptimeS);
@@ -106,9 +108,10 @@ BootPlan g_plan;           // what this boot runs
 StatusLed g_led;
 ButtonDetector g_button;
 BootGuard g_bootGuard;
-App g_app{g_clock, g_health, g_config, g_sensors, g_latest, g_lora, g_sd, g_wifi, g_selfTest, false, false};
+App g_app{g_clock, g_health, g_config, g_sensors, g_latest, g_rain, g_lora, g_sd, g_wifi, g_selfTest, false, false};
 void enterServiceAp(uint32_t nowMs);
-SerialConsole g_console(g_app, enterServiceAp);
+void saveRain();
+SerialConsole g_console(g_app, enterServiceAp, saveRain);
 ServiceMode g_service;
 
 HealthRegistry::Id g_configHealth = HealthRegistry::kInvalid;
@@ -204,9 +207,34 @@ void periodicStatusLog(uint32_t nowMs) {
        static_cast<unsigned long>(sysinfo::minFreeHeap()), static_cast<unsigned long>(sysinfo::largestFreeBlock()));
 }
 
+void saveRain() {
+  if (!g_rainLoaded || !g_clock.isSynced() || g_rain.coveredS() == 0) return;
+  auto saved = sysinfo::makeTemp<RainTotal::Saved>();
+  if (!saved) return;
+  g_rain.save(*saved, g_clock.nowUtc());
+  if (!persist::saveRain(saved.get(), sizeof(*saved))) LOGW(kTag, "could not save the rain of the last 24 h");
+  g_rain.markSaved();  // also after an error: try again at the next interval
+}
+
+// The history of the previous runs can be placed only when the time is known. Until then nothing
+// is saved, or it would overwrite that history.
+void tickRain() {
+  if (!g_clock.isSynced()) return;
+  if (!g_rainLoaded) {
+    auto saved = sysinfo::makeTemp<RainTotal::Saved>();
+    if (!saved) return;
+    g_rainLoaded = true;
+    if (persist::loadRain(saved.get(), sizeof(*saved)) == sizeof(*saved) && g_rain.restore(*saved, g_clock.nowUtc())) {
+      LOGI(kTag, "rain history restored: %.2f mm in the last 24 h", g_rain.totalMm());
+    }
+  }
+  if (g_rain.saveDue()) saveRain();
+}
+
 // Saves the status of normal operation and restarts into service mode (plan §4.8).
 void enterServiceMode(uint32_t nowMs, BootRequest request, uint8_t detail = 0) {
   LOGI(kTag, "restarting into service mode");
+  saveRain();
   g_sd.flushNow(nowMs);
   captureStatus(g_app, g_latest, nowMs, bootmode::snapshot());
   bootmode::request(request, detail);
@@ -282,6 +310,7 @@ void enterMaintenance() { enterServiceMode(millis(), BootRequest::ServiceWifi); 
 
 void beforeWebRestart() {
   persist::saveUnhealthyBoots(0);  // a requested restart is never a crash
+  saveRain();
   g_sd.flushNow(millis());
 }
 
@@ -457,6 +486,7 @@ void setup() {
     logSensorBus();
     g_pipeline.addSink(&g_measurementLog);
     g_pipeline.addSink(&g_latest);
+    g_pipeline.addSink(&g_rain);
     g_pipeline.addSink(&g_sd);  // raw and corrected values
     g_windowMeans.add(&g_measurementLog);
     g_windowMeans.add(&g_sd);
@@ -495,6 +525,7 @@ void loop() {
     g_lora.poll(nowMs);
     if (g_uplink != nullptr) g_uplink->tick(nowMs);
     g_sd.tick(nowMs);
+    tickRain();
     if (g_plan.wifi) {
       tickWifi(nowMs);
       g_service.loop(nowMs);

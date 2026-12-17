@@ -3,6 +3,8 @@
 #include <ArduinoJson.h>
 #include <string.h>
 
+#include "Measurement.h"
+
 namespace snapshot {
 namespace {
 
@@ -134,6 +136,39 @@ size_t toJson(const StatusSnapshot& s, char* buf, size_t cap, bool withLog) {
     }
   }
 
+  if (measureJson(doc) + 1 > cap) return 0;
+  return serializeJson(doc, buf, cap);
+}
+
+size_t valuesToJson(const StatusSnapshot& s, bool live, char* buf, size_t cap) {
+  if (cap > 0) buf[0] = '\0';
+  JsonDocument doc;
+  doc["station"] = s.stationName;
+  doc["live"] = live;
+  JsonArray values = doc["values"].to<JsonArray>();
+  for (uint8_t i = 0; i < s.valueCount; ++i) {
+    const SnapshotValue& v = s.values[i];
+    JsonObject o = values.add<JsonObject>();
+    o["slot"] = v.slot;
+    o["phenomenon"] = v.phenomenon;
+    o["unit"] = v.unit;
+    o["value"] = v.value;
+    const uint32_t now = (v.quality & quality::kTimeUnsynced) != 0 ? s.uptimeS : s.utc;
+    o["ageS"] = now > v.timestamp ? now - v.timestamp : 0;
+    o["ok"] = (v.quality & quality::kExcludeFromAggregate) == 0;
+  }
+  if (s.rain24hCoveredS > 0) {
+    JsonObject rain = doc["rain24h"].to<JsonObject>();
+    rain["mm"] = s.rain24hMm;
+    rain["coveredS"] = s.rain24hCoveredS;
+  }
+  JsonArray sensors = doc["sensors"].to<JsonArray>();
+  for (uint8_t i = 0; i < s.sensorCount; ++i) {
+    JsonObject o = sensors.add<JsonObject>();
+    o["slot"] = s.sensors[i].slot;
+    o["type"] = s.sensors[i].type;
+    o["state"] = s.sensors[i].state;
+  }
   if (measureJson(doc) + 1 > cap) return 0;
   return serializeJson(doc, buf, cap);
 }

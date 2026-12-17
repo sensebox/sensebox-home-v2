@@ -4,7 +4,20 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <initializer_list>
+
 namespace wifinames {
+
+bool isLocalHost(const char* hostHeader, const char* name) {
+  if (hostHeader == nullptr || name == nullptr) return false;
+  for (const char* part : {name, ".local"}) {
+    for (; *part != '\0'; ++part, ++hostHeader) {
+      if (tolower(static_cast<unsigned char>(*hostHeader)) != tolower(static_cast<unsigned char>(*part))) return false;
+    }
+  }
+  if (*hostHeader == '.') ++hostHeader;  // fully qualified form
+  return *hostHeader == '\0' || *hostHeader == ':';
+}
 
 bool validCredentials(const char* ssid, const char* password, char* err, size_t errLen) {
   const size_t ssidLen = ssid != nullptr ? strlen(ssid) : 0;

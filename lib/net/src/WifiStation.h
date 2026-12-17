@@ -9,6 +9,7 @@
 
 // The box as a device in the user's WiFi (plan §4.8): connects to the stored network, reconnects
 // after outages, announces http://<hostname>.local/ (mDNS) and sets the clock over NTP.
+// A second name, http://wetter.local/, leads to the page with only the measured values.
 // Used in normal operation of WiFi stations and in service mode without access point.
 // Everything runs in tick() from the main loop; the WiFi driver's own task only sets flags.
 
@@ -32,11 +33,16 @@ class WifiStation {
   // configured one if another device in the network already uses that.
   void hostname(char* out, size_t cap) const;
   void ip(char* out, size_t cap) const;
+  // True if this box answers to wetter.local (the first box in the network gets the name).
+  bool hasWeatherName() const { return weatherName_; }
+  static constexpr const char* kWeatherHost = "wetter";
   int rssi() const;
 
  private:
   void connect();
   void startServices();
+  void claimWeatherName();
+  void announceWeatherName();
 
   Clock& clock_;
   HealthRegistry& health_;
@@ -44,6 +50,7 @@ class WifiStation {
   WifiLink link_;
   bool started_ = false;
   bool servicesUp_ = false;
+  bool weatherName_ = false;
   char wantedHost_[33] = {};
   char uniqueHost_[33] = {};
 };

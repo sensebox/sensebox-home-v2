@@ -58,6 +58,9 @@ void captureStatus(const App& app, const LatestValues& latest, uint32_t nowMs, S
     v.timestamp = m.timestamp;
   }
 
+  out.rain24hMm = app.rain.totalMm();
+  out.rain24hCoveredS = app.rain.coveredS();
+
   for (uint8_t i = 0; i < app.config.uplinkCount; ++i) {
     if (config::isLoRaWan(app.config.uplinks[i].type)) out.lorawan.configured = true;
   }

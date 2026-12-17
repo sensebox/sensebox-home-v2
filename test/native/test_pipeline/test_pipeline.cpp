@@ -7,6 +7,7 @@
 #include "Health.h"
 #include "Pipeline.h"
 #include "QualityChecker.h"
+#include "RainTotal.h"
 
 namespace {
 
@@ -292,6 +293,101 @@ void test_boot_guard_normal_start_ends_safe_mode() {
   }
 }
 
+// --- RainTotal ----------------------------------------------------------------
+
+void rain(RainTotal& r, uint32_t uptimeS, float mm, uint16_t q = 0) {
+  g_uptimeS = uptimeS;
+  r.onMeasurement(make(2, Phenomenon::RainAmount, mm, uptimeS, ValueKind::Raw, q));
+}
+
+void test_rain_total_is_a_rolling_day() {
+  g_uptimeS = 0;
+  RainTotal r(fakeUptimeS);
+  TEST_ASSERT_EQUAL(0, r.coveredS());  // no gauge
+  for (uint32_t t = 60; t <= 3600; t += 60) rain(r, t, 0.1f);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 6.0f, r.totalMm());
+  TEST_ASSERT_EQUAL(5 * 900, r.coveredS());
+
+  for (uint32_t t = 3660; t < 86400; t += 60) rain(r, t, 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 6.0f, r.totalMm());
+  TEST_ASSERT_EQUAL(86400, r.coveredS());
+  for (uint32_t t = 86400; t < 86400 + 1800; t += 60) rain(r, t, 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 6.0f - 2.9f, r.totalMm());  // the first 30 min are over
+  for (uint32_t t = 88200; t < 2 * 86400; t += 60) rain(r, t, 0.0f);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, r.totalMm());
+
+  // the sensor fails: old rain still expires and nothing counts as measured
+  rain(r, 2 * 86400, 1.0f);
+  g_uptimeS = 2 * 86400 + 43200;
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, r.totalMm());
+  TEST_ASSERT_EQUAL(48 * 900, r.coveredS());
+  g_uptimeS = 4 * 86400;
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, r.totalMm());
+  TEST_ASSERT_EQUAL(0, r.coveredS());
+}
+
+void test_rain_total_ignores_what_is_not_rain() {
+  g_uptimeS = 0;
+  RainTotal r(fakeUptimeS);
+  rain(r, 60, 1.0f);
+  rain(r, 120, 500.0f, quality::kImplausible);
+  rain(r, 180, NAN);
+  r.onMeasurement(make(2, Phenomenon::RainAmount, 9.0f, 180, ValueKind::Aggregated));
+  r.onMeasurement(make(2, Phenomenon::RainIntensity, 9.0f, 180));
+  r.onMeasurement(make(5, Phenomenon::RainAmount, 9.0f, 180));  // second gauge
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, r.totalMm());
+
+  // a calibrated value replaces the raw one
+  rain(r, 240, 2.0f);
+  r.onMeasurement(make(2, Phenomenon::RainAmount, 2.2f, 240, ValueKind::Corrected));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.2f, r.totalMm());
+}
+
+void test_rain_total_survives_a_restart() {
+  constexpr uint32_t kUtc = 1800000000;
+  g_uptimeS = 0;
+  RainTotal before(fakeUptimeS);
+  rain(before, 60, 1.0f);
+  rain(before, 7200, 2.0f);
+  RainTotal::Saved saved;
+  before.save(saved, kUtc);
+
+  // off for 2 hours; it already rains again before the clock is set
+  RainTotal after(fakeUptimeS);
+  rain(after, 30, 0.5f);
+  TEST_ASSERT_TRUE(after.restore(saved, kUtc + 7200));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.5f, after.totalMm());
+  TEST_ASSERT_EQUAL(3 * 900, after.coveredS());  // the gap doesn't count as measured
+
+  // 20 h later the first rain (22-24 h ago at that time) is gone
+  rain(after, 20 * 3600 + 900, 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 2.5f, after.totalMm());
+
+  RainTotal late(fakeUptimeS);
+  TEST_ASSERT_FALSE(late.restore(saved, kUtc + 86400));
+  TEST_ASSERT_FALSE(late.restore(saved, kUtc - 1));
+  saved.version = 99;
+  TEST_ASSERT_FALSE(late.restore(saved, kUtc));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, late.totalMm());
+}
+
+void test_rain_total_save_interval() {
+  g_uptimeS = 5000;
+  RainTotal r(fakeUptimeS);
+  TEST_ASSERT_FALSE(r.saveDue());  // nothing measured
+  rain(r, 5000, 0.0f);
+  r.markSaved();
+  g_uptimeS = 5000 + 900;
+  TEST_ASSERT_FALSE(r.saveDue());
+  rain(r, 5000 + 900, 0.1f);
+  TEST_ASSERT_TRUE(r.saveDue());
+  r.markSaved();
+  g_uptimeS += 3599;
+  TEST_ASSERT_FALSE(r.saveDue());
+  g_uptimeS += 1;
+  TEST_ASSERT_TRUE(r.saveDue());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_quality_implausible);
@@ -305,6 +401,10 @@ int main() {
   RUN_TEST(test_quality_dry_weather_is_not_stuck);
   RUN_TEST(test_aggregator_prefers_corrected_series);
   RUN_TEST(test_aggregator_all_samples_flagged_emits_nothing);
+  RUN_TEST(test_rain_total_is_a_rolling_day);
+  RUN_TEST(test_rain_total_ignores_what_is_not_rain);
+  RUN_TEST(test_rain_total_survives_a_restart);
+  RUN_TEST(test_rain_total_save_interval);
   RUN_TEST(test_health_registry);
   RUN_TEST(test_boot_guard_enters_safe_mode_after_crash_loop);
   RUN_TEST(test_boot_guard_normal_start_ends_safe_mode);

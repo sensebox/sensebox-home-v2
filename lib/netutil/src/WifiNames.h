@@ -18,6 +18,9 @@ bool validCredentials(const char* ssid, const char* password, char* err, size_t 
 // Used if the configured name is already taken in the network.
 void uniqueHostname(const char* apSsid, char* out, size_t cap);
 
+// True if the HTTP Host header ("wetter.local", "Wetter.local:80") means <name>.local.
+bool isLocalHost(const char* hostHeader, const char* name);
+
 struct Network {
   char ssid[kMaxSsidLen + 1];
   int8_t rssi;

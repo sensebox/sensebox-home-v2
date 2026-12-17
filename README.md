@@ -142,6 +142,8 @@ On the serial console: `wifi <name> <password>`, then `reboot`.
 
 **The web page in your WiFi** shows the live status while the box measures. The status is open to everybody in the network. Settings, logs and restarts need the user **`admin`** and the **service password** (default `123sensebox`, please change it). Firmware updates and SD card files need **Maintenance mode**: a button restarts the box into [service mode](#service-mode) within your WiFi, at the same address. Nothing is measured meanwhile.
 
+**Weather page:** `http://wetter.local/` shows all measured values as a dashboard (in German, also for phones), refreshed every 10 seconds. It is open to everybody in the network and has no settings. The same page is always at `http://sensebox.local/wetter`; use that if there are several boxes in the network, because only one can have the name `wetter.local`. Values that failed a quality check are marked as implausible, and a sensor without a value yet shows what it is doing (e.g. warming up). For rain it shows the intensity and the sum of the last 24 hours. The box saves this sum regularly, so it survives restarts and power cuts (up to an hour of it can be missing after a power cut, 15 minutes while it rains); rain that falls while the box is off is not counted.
+
 The clock is set over the internet (NTP) after connecting.
 
 ## Service mode
@@ -194,6 +196,7 @@ The web page uses a small REST API, which tools can use too:
 | Request | What it does |
 |---|---|
 | `GET /api/status` | service-mode info (network, clients, time until timeout, memory) and the saved status |
+| `GET /api/values` | station name and the latest measured values with their age, rain of the last 24 hours, state of each sensor, for the weather page |
 | `GET /api/log` | the log lines saved before service mode (`before`) |
 | `GET /api/wifi` | stored network name (never the password), host name, networks found |
 | `POST /api/wifi` | `{"ssid": "…", "password": "…"}` (empty password = open network) |
@@ -213,7 +216,7 @@ The web page uses a small REST API, which tools can use too:
 
 The SD card is not in use in service mode. Only during one of the `/api/sdlogs` or `/api/sddata` requests is it mounted, and it is unmounted right after: it needs about 5–9 KB of RAM, which WiFi needs otherwise. With less than 16 KB free the request is refused (`not enough memory`).
 
-In your WiFi, every request except `GET /api/status` needs HTTP digest authentication, and every `POST` the header `X-SenseBox: 1`, e.g. `curl --digest -u admin:<password> -H "X-SenseBox: 1" -F firmware=@firmware.bin http://sensebox.local/api/ota` (in maintenance mode).
+In your WiFi, every request except `GET /api/status` and `GET /api/values` needs HTTP digest authentication, and every `POST` the header `X-SenseBox: 1`, e.g. `curl --digest -u admin:<password> -H "X-SenseBox: 1" -F firmware=@firmware.bin http://sensebox.local/api/ota` (in maintenance mode).
 
 All answers are JSON; errors come as `{"ok": false, "error": "…"}`.
 

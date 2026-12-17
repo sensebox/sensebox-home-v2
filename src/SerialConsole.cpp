@@ -140,6 +140,7 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     // (the service-mode request being one-shot) also ends service mode. It never opens the
     // startup window of service mode (only a power-on does).
     persist::saveUnhealthyBoots(0);
+    beforeRestart_();
     app_.storage.flushNow(nowMs);  // don't lose the last seconds of log/measurements
     if (app_.selfTest.running()) Serial.println("note: the new firmware hasn't passed its self-test yet, so it is rolled back");
     Serial.println(app_.serviceMode ? "rebooting into normal mode" : (app_.safeMode ? "rebooting, leaving safe mode" : "rebooting"));
@@ -223,6 +224,10 @@ void SerialConsole::printStatus(uint32_t nowMs) {
   }
 
   const LmicTransport::Status ls = app_.lora.status(nowMs);
+  if (app_.rain.coveredS() > 0) {
+    Serial.printf("rain: %.2f mm in the last 24 h (%.1f h of them measured)\n", app_.rain.totalMm(),
+                  app_.rain.coveredS() / 3600.0f);
+  }
   Serial.printf("lorawan: %s, AppKey %s, join attempts %lu, uplinks %lu, downlinks %lu, SF%u, RSSI %d, SNR %d, budget %ld ms\n",
                 ls.joined ? "joined" : "not joined", persist::hasSecret(persist::secret::kLoRaAppKey) ? "set" : "missing",
                 static_cast<unsigned long>(ls.joinAttempts), static_cast<unsigned long>(ls.uplinks),

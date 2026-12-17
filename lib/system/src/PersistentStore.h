@@ -40,6 +40,11 @@ void saveUnhealthyBoots(uint8_t value);
 // Increments and returns the boot counter (1, 2, ...). Names the SD card files of this boot.
 uint32_t nextBootId();
 
+// --- measurement state that survives restarts ------------------------------------------
+// Rain of the last 24 hours (RainTotal::Saved). Load returns the stored length, 0 if none.
+size_t loadRain(void* out, size_t cap);
+bool saveRain(const void* data, size_t len);
+
 // --- device identity (factory_id partition, read-only for the firmware) -------------
 struct DeviceIdentity {
   char serial[24];
