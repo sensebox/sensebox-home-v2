@@ -125,6 +125,17 @@ void test_missing_appkey_is_connect_failed() {
   TEST_ASSERT_FALSE(s.settingUp);
 }
 
+void test_wifi_connecting_and_failed() {
+  HealthRegistry h(fakeUptimeS);
+  const HealthRegistry::Id id = h.add("wifi", ComponentStatus::Degraded);
+  TEST_ASSERT_TRUE(fromHealth(h).settingUp);
+  TEST_ASSERT_FALSE(fromHealth(h).connectFailed);
+  h.reportError(id, 1, "not reachable", ComponentStatus::Degraded);
+  TEST_ASSERT_TRUE(fromHealth(h).connectFailed);
+  h.reportSuccess(id);
+  TEST_ASSERT_FALSE(fromHealth(h).connectFailed || fromHealth(h).settingUp);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_no_signals_is_steady_green);
@@ -137,5 +148,6 @@ int main() {
   RUN_TEST(test_rejected_config_is_critical);
   RUN_TEST(test_no_data_target_does_not_blink);
   RUN_TEST(test_missing_appkey_is_connect_failed);
+  RUN_TEST(test_wifi_connecting_and_failed);
   return UNITY_END();
 }

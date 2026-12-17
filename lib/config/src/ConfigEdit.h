@@ -14,6 +14,8 @@ enum class Field : unsigned char {
   Name,           // station.name
   LoRaWanDevEui,  // first LoRaWAN uplink: devEui
   LoRaWanJoinEui, // first LoRaWAN uplink: joinEui
+  WifiHostname,   // wifi.hostname
+  WifiEnabled,    // wifi.enabled: "true" or "false"
 };
 
 // Maps a console path to a field, case-insensitive: "name", "uplinks devEui", "uplinks joinEui"

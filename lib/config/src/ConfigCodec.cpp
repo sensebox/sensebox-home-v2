@@ -214,6 +214,14 @@ bool decodeRoot(JsonObjectConst root, StationConfig& cfg, DecodeResult& r) {
     return false;
   }
 
+  JsonObjectConst wifi = root["wifi"];
+  if (!readBool(wifi["enabled"], cfg.wifi.enabled, "wifi.enabled", r)) return false;
+  if (!readString(wifi["hostname"], cfg.wifi.hostname, sizeof(cfg.wifi.hostname), "wifi.hostname", r)) return false;
+  if (!isValidHostname(cfg.wifi.hostname)) return fail(r, "wifi.hostname: only a-z, 0-9 and '-' (not at the ends)");
+  if (!wifi["ssid"].isNull() || !wifi["password"].isNull()) {
+    return fail(r, "wifi: network name and password are not part of the config, set them separately");
+  }
+
   JsonVariantConst deployment = root["deployment"];
   if (!deployment.isNull()) {
     if (!deployment.is<JsonObjectConst>()) return fail(r, "deployment: must be an object");
@@ -231,6 +239,16 @@ bool isValidEui(const char* hex) {
   if (len != kEuiHexLen) return false;
   for (size_t i = 0; i < len; ++i) {
     if (!isxdigit(static_cast<unsigned char>(hex[i]))) return false;
+  }
+  return true;
+}
+
+bool isValidHostname(const char* name) {
+  const size_t len = strlen(name);
+  if (len == 0 || len >= kHostnameLen || name[0] == '-' || name[len - 1] == '-') return false;
+  for (size_t i = 0; i < len; ++i) {
+    const char c = name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
   }
   return true;
 }
@@ -324,6 +342,10 @@ size_t encode(const StationConfig& cfg, char* buf, size_t cap, bool pretty) {
   service["apTimeoutMin"] = cfg.service.apTimeoutMin;
   service["idleExitSec"] = cfg.service.idleExitSec;
   service["startupWindowSec"] = cfg.service.startupWindowSec;
+
+  JsonObject wifi = doc["wifi"].to<JsonObject>();
+  wifi["enabled"] = cfg.wifi.enabled;
+  wifi["hostname"] = cfg.wifi.hostname;
 
   JsonDocument deployment;
   if (deserializeJson(deployment, cfg.deploymentJson) == DeserializationError::Ok) doc["deployment"] = deployment;

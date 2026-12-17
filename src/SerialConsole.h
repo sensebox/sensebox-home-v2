@@ -29,6 +29,7 @@ class SerialConsole {
   void printLatestValues(uint8_t slot);
   void printConfig();
   void configSet(char* arg);
+  void setWifi(char* arg);
   void printLog(uint32_t nowMs);
 
   App& app_;

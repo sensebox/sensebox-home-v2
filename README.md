@@ -33,8 +33,10 @@ If the upload doesn't find the board: hold the BOOT button, press and release RE
 **2. Set the config.** Paste this as one line into the serial monitor and press Enter:
 
 ```
-config-set {"schemaVersion":1,"station":{"name":"my-test-box"},"sensors":[{"slot":0,"type":"hdc1080","intervalSec":60}]}
+config-set {"schemaVersion":1,"station":{"name":"my-test-box"},"sensors":[{"slot":0,"type":"hdc1080","intervalSec":60}],"wifi":{"enabled":false}}
 ```
+
+`"wifi":{"enabled":false}` makes the box measure without a network. Without it, a box that has neither WiFi nor LoRaWAN waits in its own access point until it is set up (see [WiFi](#wifi)).
 
 Answer: `ok: config stored, reboot to apply`. Then:
 
@@ -117,6 +119,31 @@ If the box crashes (panic, watchdog, brownout) more than 5 times in a row withou
 
 ---
 
+## WiFi
+
+A station uses **either WiFi or LoRaWAN**. With a LoRaWAN uplink in the config, WiFi stays off during normal operation. Measurements are not sent over WiFi yet; a WiFi station records to its SD card and shows its values on its web page.
+
+**Setting it up:**
+1. A box without WiFi and LoRaWAN opens its own network `senseBox-…` and keeps it open. Join it with the password `123sensebox`. The web page opens by itself, otherwise go to `http://192.168.4.1/`.
+2. Under **WiFi**, choose your network, enter the password and press **Save and restart**. Only 2.4 GHz networks work.
+3. Connect your phone or laptop to your WiFi again and open **`http://sensebox.local/`**.
+
+On the serial console: `wifi <name> <password>`, then `reboot`.
+
+**What the box does:**
+
+| Situation | Behaviour |
+|---|---|
+| Network stored | Connects at startup. No access point. |
+| Not reachable within 60 s after the start | Opens its access point for 10 minutes and shows the reason. Then it measures and keeps trying in the background; the access point does not open again until the next start. |
+| Connection lost later | Keeps measuring and reconnects by itself (pauses of 5 s up to 5 min). |
+| New router, moved | As "not reachable", or hold BOOT for 3 seconds. |
+| `sensebox.local` already used by another device | Uses `sensebox-<id>.local`. The serial console and the router's device list show the name. Another name can be set on the page. |
+
+**The web page in your WiFi** shows the live status while the box measures. The status is open to everybody in the network. Settings, logs and restarts need the user **`admin`** and the **service password** (default `123sensebox`, please change it). Firmware updates and SD card files need **Maintenance mode**: a button restarts the box into [service mode](#service-mode) within your WiFi, at the same address. Nothing is measured meanwhile.
+
+The clock is set over the internet (NTP) after connecting.
+
 ## Service mode
 
 Service mode opens a WiFi access point with a web page for checking and setting up the box from a phone or laptop, without a USB cable.
@@ -168,9 +195,13 @@ The web page uses a small REST API, which tools can use too:
 |---|---|
 | `GET /api/status` | service-mode info (network, clients, time until timeout, memory) and the saved status |
 | `GET /api/log` | the log lines saved before service mode (`before`) |
+| `GET /api/wifi` | stored network name (never the password), host name, networks found |
+| `POST /api/wifi` | `{"ssid": "…", "password": "…"}` (empty password = open network) |
+| `POST /api/wifi/forget` | remove the stored network |
+| `POST /api/maintenance` | only while measuring: restart into maintenance mode |
 | `GET /api/config` | stored config (no secrets), whether the AppKey is set, whether a restart is pending |
 | `POST /api/config` | store a complete config (JSON body) |
-| `POST /api/config/field` | `{"field": "name" \| "uplinks.devEui" \| "uplinks.joinEui", "value": "…"}` |
+| `POST /api/config/field` | `{"field": "name" \| "uplinks.devEui" \| "uplinks.joinEui" \| "wifi.hostname" \| "wifi.enabled", "value": "…"}` |
 | `POST /api/appkey` | `{"appKey": "<32 hex digits>"}` |
 | `POST /api/service-password` | `{"password": "..."}` (8–63 characters; write-only, applies after the restart) |
 | `POST /api/reboot` | restart into normal operation |
@@ -181,6 +212,8 @@ The web page uses a small REST API, which tools can use too:
 | `GET /api/sddata/file?name=B000042-0001.csv` | download one measurement file |
 
 The SD card is not in use in service mode. Only during one of the `/api/sdlogs` or `/api/sddata` requests is it mounted, and it is unmounted right after: it needs about 5–9 KB of RAM, which WiFi needs otherwise. With less than 16 KB free the request is refused (`not enough memory`).
+
+In your WiFi, every request except `GET /api/status` needs HTTP digest authentication, and every `POST` the header `X-SenseBox: 1`, e.g. `curl --digest -u admin:<password> -H "X-SenseBox: 1" -F firmware=@firmware.bin http://sensebox.local/api/ota` (in maintenance mode).
 
 All answers are JSON; errors come as `{"ok": false, "error": "…"}`.
 
@@ -255,6 +288,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | `uplinks` | no | List of data targets (max. 2). Empty = nothing is sent; the box only measures. |
 | `storage` | no | [SD card](#sd-card) settings. |
 | `service` | no | [Service mode](#service-mode) settings. |
+| `wifi` | no | [WiFi](#wifi) settings. |
 | `deployment` | no | Free JSON object for installation metadata (location, mounting height, shield, …), max. 511 characters. Stored and exported, not interpreted by the firmware. |
 
 ### `station`
@@ -396,6 +430,15 @@ The field names (`temperature_1`, `analog_in_3`, …) are chosen to match TTN's 
 |---|---|---|
 | `apTimeoutMin` | `15` | Service mode ends (restart into normal operation) after this many minutes without page requests and without a connected device, `1`–`240`. |
 | `idleExitSec` | `60` | Service mode ends this many seconds after the last device left the network (counted once a device has joined), `0`–`3600` (`0` = off). |
+
+### `wifi`
+
+| Field | Default | Description |
+|---|---|---|
+| `enabled` | `true` | `false` = never use WiFi in normal operation. Needed for a station that only records to its SD card; otherwise it waits in its access point until WiFi or LoRaWAN is set up. |
+| `hostname` | `"sensebox"` | Address in the network, `http://<hostname>.local/`. 1–32 characters, only `a-z`, `0-9` and `-`. |
+
+Network name and password are secrets and not part of the config.
 
 ### Quality flags
 

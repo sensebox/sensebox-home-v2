@@ -12,7 +12,7 @@ h2{font-size:15px;margin:0 0 10px}table{width:100%;border-collapse:collapse;font
 td,th{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mute);font-weight:600}
 .ok{color:var(--ok)}.degraded,.warming_up,.initializing,.W{color:var(--warn)}.error,.E{color:var(--err)}
 .banner{border-left:4px solid var(--acc)}label{display:block;font-size:13px;color:var(--mute);margin:10px 0 3px}
-input,textarea{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:14px ui-monospace,Menlo,Consolas,monospace}
+input,textarea,select{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:14px ui-monospace,Menlo,Consolas,monospace}
 textarea{min-height:220px}.row{display:flex;gap:8px}.row input{flex:1}
 button{padding:7px 14px;border:1px solid var(--acc);border-radius:6px;background:var(--acc);color:#fff;font-size:14px;cursor:pointer}
 progress{width:100%;height:14px;margin-top:8px}
@@ -44,16 +44,33 @@ h3{font-size:14px;margin:0 0 8px}.note{margin:0 0 8px;color:var(--mute);font-siz
 </style></head><body>
 <header><h1 id="title">senseBox:home</h1><div class="sub" id="fw"></div></header>
 <main>
-<section class="banner"><h2>Service mode</h2>
-<p style="margin:0 0 8px">Sensors and LoRaWAN are paused: <b>nothing is measured or sent while service mode runs.</b>
+<section class="banner"><h2 id="modeTitle">Service mode</h2>
+<p style="margin:0 0 8px" id="liveInfo" hidden>The box is measuring. This page shows the current status, refreshed every 10 seconds.
+Address: <b id="liveAddr">-</b>, WiFi signal <b id="liveRssi">-</b>.</p>
+<p style="margin:0 0 8px" id="setupInfo" hidden>This box is not set up yet. Choose your WiFi below, or enter a LoRaWAN configuration under <b>Settings</b>.
+Until then this WiFi stays open and <b>nothing is measured.</b></p>
+<p style="margin:0 0 8px" id="serviceInfo">Sensors and LoRaWAN are paused: <b>nothing is measured or sent while service mode runs.</b>
 Settings changed here apply after the restart. Service mode closes after <b id="left">-</b> without activity<span id="idleExit"></span>.</p>
-<p class="msg error" id="pwWarn" hidden>This WiFi still uses the default password. Set your own under <b>Settings</b>: only then does the box keep
-its WiFi open during normal operation, so you can reach service mode without opening the case.</p>
-<button id="reboot">Restart into normal mode</button><div class="msg" id="rebootMsg"></div></section>
+<p class="msg error" id="pwWarn" hidden>The box still uses the default service password. Set your own under <b>Settings</b>.</p>
+<button id="reboot">Restart into normal mode</button> <button class="sec" id="maint" hidden>Maintenance mode</button>
+<p class="note" id="maintNote" style="margin:8px 0 0" hidden>Maintenance mode is for firmware updates and downloading files from the SD card. The box restarts, stops measuring
+and stays at the same address; it goes back to measuring by itself.</p><div class="msg" id="rebootMsg"></div></section>
 
-<details class="card"><summary>Status</summary>
-<div class="saved">
-<div class="savedHead"><span class="tag">SAVED · NOT LIVE</span>
+<details class="card" id="wifiCard"><summary>WiFi</summary>
+<div class="part">
+<p class="msg error" id="wifiErr" hidden></p><p class="note" id="wifiState"></p>
+<div id="netBox" hidden><label for="netList">Networks found</label><select id="netList"></select></div>
+<label for="ssid">Network name</label><input id="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label for="psk">Password (empty for an open network)</label><input id="psk" type="password" maxlength="63" autocomplete="new-password">
+<div class="row" style="margin-top:10px"><button id="saveWifi">Save and restart</button><button class="sec" id="forgetWifi" hidden>Forget network</button><button class="sec" id="noWifi" hidden>Measure without WiFi</button></div>
+<div class="msg" id="wifiMsg"></div>
+<label for="hostname">Address in the network: http://&lt;name&gt;.local/</label><div class="row"><input id="hostname" maxlength="32" autocapitalize="none" spellcheck="false"><button data-field="wifi.hostname">Save</button></div>
+<div class="msg" id="hostMsg"></div></div>
+</details>
+
+<details class="card" id="statusCard"><summary>Status</summary>
+<div class="saved" id="statusBox">
+<div class="savedHead" id="savedHead"><span class="tag">SAVED · NOT LIVE</span>
 <h2>Status saved <span id="savedWhen">before service mode started</span></h2>
 <p>Frozen at the moment service mode was started. These values do not change until the box runs normally again.</p></div>
 <section><h3>Overview</h3><div class="grid" id="overview"></div></section>
@@ -64,20 +81,20 @@ its WiFi open during normal operation, so you can reach service mode without ope
 </div>
 </details>
 
-<details class="card"><summary>Logs</summary>
-<div class="part"><h3>Most recent logs<span class="tagS">SAVED</span></h3>
-<p class="note">The last lines logged before service mode was started.</p>
+<details class="card" id="logCard"><summary>Logs</summary>
+<div class="part"><h3>Most recent logs<span class="tagS" id="logTag">SAVED</span></h3>
+<p class="note" id="logNote">The last lines logged before service mode was started.</p>
 <pre id="logBefore"></pre>
 <div style="margin-top:8px"><button class="sec" id="dlBefore">Download</button></div></div>
 
-<div class="part"><h3>Log files on the SD card</h3>
+<div class="part serviceOnly"><h3>Log files on the SD card</h3>
 <p class="note">The complete log of normal operation, one file per boot (<code>B000042</code> = boot 42), a new part every 1 MB.
 The newest file ends where service mode was started. The box reads the card only when you press the button.</p>
 <div class="row"><button id="sdList">Show log files</button></div>
 <div class="msg" id="sdMsg"></div><div class="sdlist" id="sdBox" hidden><table id="sdFiles"></table></div><div class="row" style="margin-top:8px"><button class="sec" id="sdMore" hidden>Load older files</button></div></div>
 </details>
 
-<details class="card"><summary>Measurements</summary>
+<details class="card serviceOnly"><summary>Measurements</summary>
 <div class="part"><h3>Measurement files on the SD card</h3>
 <p class="note">Every measured value (raw, corrected and 10-min means) as CSV, one file per boot (<code>B000042</code> = boot 42), a new part every 4 MB.
 Columns: <code>utc,uptime_s,slot,phenomenon,kind,value,unit,quality</code>. Values from before the first time sync of a boot have no <code>utc</code>, only <code>uptime_s</code>;
@@ -86,14 +103,14 @@ the line <code># time synced: …</code> in the file converts them. The box read
 <div class="msg" id="sdDataMsg"></div><div class="sdlist" id="sdDataBox" hidden><table id="sdDataFiles"></table></div><div class="row" style="margin-top:8px"><button class="sec" id="sdDataMore" hidden>Load older files</button></div></div>
 </details>
 
-<details class="card"><summary>Settings</summary>
+<details class="card" id="settingsCard"><summary>Settings</summary>
 <div class="part"><h3>Settings</h3>
 <label for="name">Station name</label><div class="row"><input id="name" maxlength="31"><button data-field="name">Save</button></div>
 <label for="devEui">LoRaWAN DevEUI (16 hex digits, as in TTN)</label><div class="row"><input id="devEui" maxlength="23"><button data-field="uplinks.devEui">Save</button></div>
 <label for="joinEui">LoRaWAN JoinEUI / AppEUI</label><div class="row"><input id="joinEui" maxlength="23"><button data-field="uplinks.joinEui">Save</button></div>
 <label for="appKey">LoRaWAN AppKey (32 hex digits; currently <span id="appKeyState">-</span>)</label><div class="row"><input id="appKey" maxlength="32" autocomplete="off"><button id="saveAppKey">Save</button></div>
 <label for="startupWin">Service mode after power-on, in seconds (stays open if a device connects in that time; 0 = off, measure right away)</label><div class="row"><input id="startupWin" type="number" min="0" max="3600" step="1"><button id="saveStartupWin">Save</button></div>
-<label for="svcPw">Service WiFi password (8–63 characters; currently <span id="pwState">-</span>)</label><div class="row"><input id="svcPw" type="password" maxlength="63" autocomplete="new-password"><button id="saveSvcPw">Save</button></div>
+<label for="svcPw">Service password, for the box's own WiFi and for changes on this page (user <code>admin</code>; 8–63 characters; currently <span id="pwState">-</span>)</label><div class="row"><input id="svcPw" type="password" maxlength="63" autocomplete="new-password"><button id="saveSvcPw">Save</button></div>
 <div class="msg" id="settingsMsg"></div></div>
 
 <div class="part"><h3>Configuration (JSON)</h3><textarea id="cfg" spellcheck="false"></textarea>
@@ -101,7 +118,7 @@ the line <code># time synced: …</code> in the file converts them. The box read
 <div class="msg" id="cfgMsg"></div></div>
 </details>
 
-<section><h2>Firmware update</h2>
+<section class="serviceOnly"><h2>Firmware update</h2>
 <p style="margin:0 0 8px">Running <b id="fwVersion">-</b> from slot <b id="fwSlot">-</b>.<span id="fwRolledBack"></span>
 Choose a <code>firmware.bin</code> of the senseBox:home v2 firmware. Settings and stored data are kept.</p>
 <div class="row"><input type="file" id="fwFile" accept=".bin"><button id="fwUpload">Install</button></div>
@@ -120,23 +137,43 @@ function grid(el,items){el.innerHTML='';items.forEach(([k,v,cls])=>{const d=docu
 function dur(s){if(s==null)return'-';const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return(d?d+'d ':'')+(d||h?h+'h ':'')+m+'min';}
 function ago(up,at){return at?dur(up-at)+' before':'never';}
 function ts(v){return(v.quality&64)?'uptime '+dur(v.timestamp):new Date(v.timestamp*1000).toLocaleString();}
-async function api(path,body){const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:typeof body==='string'?body:JSON.stringify(body)});return r.json();}
+// One request at a time: the box serves a single connection, and parallel logins would invalidate each other.
+let queue=Promise.resolve();
+function api(path,body){const run=async()=>{const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-SenseBox':'1'},body:typeof body==='string'?body:JSON.stringify(body)});
+ if(r.status===401)return{ok:false,error:'user admin and the service password are needed'};return r.json();};
+ const p=queue.then(run);queue=p.catch(()=>{});return p;}
 function show(el,res,okText){el.textContent=res.ok?okText:'Error: '+res.error;el.className='msg '+(res.ok?'ok':'error');}
 function savedWhen(st){const s=st.snapshot;if(!s)return;const ago='about '+dur(st.service.uptimeS)+' ago';
  $('savedWhen').textContent=s.utc?'at '+new Date(s.utc*1000).toLocaleString()+' ('+ago+')':ago;}
 function serviceInfo(sv){$('left').textContent=dur(sv.secondsLeft);
  $('idleExit').textContent=sv.noClientExitS?', and in '+sv.noClientExitS+' s because no device is connected':'';
  $('pwWarn').hidden=!sv.defaultPassword;$('pwState').textContent=sv.defaultPassword?'the default':'your own';}
-async function loadStatus(){const st=await api('/api/status');serviceInfo(st.service);$('fw').textContent='firmware '+st.firmware+' · WiFi '+st.service.ssid;
+let live=false,ownWifi=true,opened=false;
+// Shows what fits the kind of page: live status while measuring, or service mode.
+function applyMode(st){live=st.mode==='live';ownWifi=st.network.own;const setup=st.service.setup,n=st.network;
+ $('modeTitle').textContent=live?'Measuring':setup?'Welcome':ownWifi?'Service mode':'Maintenance mode';
+ $('liveInfo').hidden=!live;$('setupInfo').hidden=!setup;$('serviceInfo').hidden=live||setup;
+ $('liveAddr').textContent=n.host?n.host+'.local ('+n.ip+')':n.ip;$('liveRssi').textContent=n.rssi+' dBm';
+ $('reboot').textContent=live||setup?'Restart':'Restart into normal mode';$('maint').hidden=$('maintNote').hidden=!live;
+ document.querySelectorAll('.serviceOnly').forEach(e=>e.hidden=live);
+ $('statusBox').className=live?'part':'saved';$('savedHead').hidden=live;$('logTag').textContent=live?'LIVE':'SAVED';
+ $('logNote').textContent=live?'The last lines of the log. The complete log is on the SD card (maintenance mode).':'The last lines logged before service mode was started.';}
+async function loadStatus(){const st=await api('/api/status');if(!st.service)return;applyMode(st);serviceInfo(st.service);if(st.service.setup&&!$('wifiCard').open&&!opened)$('wifiCard').open=opened=true;$('fw').textContent='firmware '+st.firmware+(ownWifi?' · WiFi '+st.service.ssid:'');
  $('fwVersion').textContent=st.firmware;$('fwSlot').textContent=st.slot||'-';$('fwRolledBack').textContent=st.lastUpdateRolledBack?' An earlier update was rolled back. ':' ';
  const s=st.snapshot;if(!s){$('savedWhen').textContent='- none available';grid($('overview'),[['Status',st.service.startup?'no saved status (service mode started at power-on, before measuring)':'no saved status (service mode was not started with the button)']]);return;}
  savedWhen(st);
  $('title').textContent='senseBox:home '+(s.station||'');
- grid($('overview'),[['Overall',s.overall,s.overall],['Mode',s.safeMode?'safe mode':'normal'],['Uptime then',dur(s.uptimeS)],['Clock then',s.utc?'synced':'not synced'],['Last reset',s.resetReason],['Free heap',s.heap.free+' B (min '+s.heap.minFree+')']]);
+ grid($('overview'),[['Overall',s.overall,s.overall],['Mode',s.safeMode?'safe mode':'normal'],[live?'Uptime':'Uptime then',dur(s.uptimeS)],[live?'Clock':'Clock then',s.utc?'synced':'not synced'],['Last reset',s.resetReason],['Free heap',s.heap.free+' B (min '+s.heap.minFree+')']]);
  table($('sensors'),['Slot','Type','State','Readings','Errors','Last error','Last good'],s.sensors.map(x=>[x.slot,x.type,[x.state,x.state],x.readingCount,x.errorCount,x.lastError==='none'?'':x.lastError,ago(s.uptimeS,x.lastGoodUptimeS)]));
  table($('values'),['Slot','Phenomenon','Value','Quality','Measured'],s.values.map(v=>[v.slot,v.phenomenon,v.value.toFixed(2)+' '+v.unit,'0x'+v.quality.toString(16).padStart(3,'0'),ts(v)]));
  const l=s.lorawan;grid($('lorawan'),l.configured?[['Joined',l.joined?'yes':'no',l.joined?'ok':'degraded'],['AppKey',l.appKeySet?'set':'missing',l.appKeySet?'ok':'error'],['Join attempts',l.joinAttempts],['Uplinks',l.uplinks],['Downlinks',l.downlinks],['Last SF',l.spreadingFactor?'SF'+l.spreadingFactor:'-'],['RSSI / SNR',l.uplinks?l.lastRssi+' dBm / '+l.lastSnr+' dB':'-'],['Airtime budget',Math.round(l.budgetMs/100)/10+' s']]:[['LoRaWAN','not configured']]);
  table($('components'),['Component','Status','Errors','Last error'],s.components.map(c=>[c.name,[c.status,c.status],c.errorCount,c.lastError]));}
+async function loadWifi(){const r=await api('/api/wifi');if(!r.ok){$('wifiState').textContent='Error: '+r.error;return;}
+ $('wifiErr').hidden=!r.error;if(r.error)$('wifiCard').open=true;$('wifiErr').textContent=r.error?'Could not connect to "'+r.ssid+'": '+r.error+'. The box opened its own WiFi for 10 minutes; afterwards it measures and keeps trying.':'';
+ $('wifiState').textContent=r.loRaWan?'This station sends over LoRaWAN, so WiFi is not used while measuring.':r.set?'Stored network: '+r.ssid:'No network stored.';
+ $('ssid').value=r.ssid;$('hostname').value=r.hostname;$('forgetWifi').hidden=!r.set;$('noWifi').hidden=r.set||r.loRaWan||!r.enabled;
+ const l=$('netList');l.innerHTML='';l.add(new Option('Choose a network…',''));r.networks.forEach(n=>{const o=new Option(n.ssid+(n.secured?'':' (open)')+'  '+n.rssi+' dBm',n.ssid);if(!n.secured)o.dataset.open='1';l.add(o);});
+ $('netBox').hidden=!r.networks.length;}
 async function loadConfig(){const r=await api('/api/config');if(!r.config){$('cfgMsg').textContent='Error: '+r.error;return;}
  $('cfg').value=JSON.stringify(r.config,null,2);$('name').value=r.config.station.name;const u=(r.config.uplinks||[]).find(x=>x.type.startsWith('lorawan-'));
  $('devEui').value=u?u.devEui:'';$('startupWin').value=r.config.service?r.config.service.startupWindowSec:'';$('joinEui').value=u?u.joinEui:'';$('appKeyState').textContent=r.appKeySet?'set':'not set';
@@ -172,7 +209,7 @@ function sdFileList(o){let shown=0;const msg=$(o.id+'Msg'),t=$(o.id+'Files'),mor
 sdFileList({api:'/api/sdlogs',id:'sd',button:'sdList',newest:'Most recent log file: it ends where service mode was started'});
 sdFileList({api:'/api/sddata',id:'sdData',button:'sdDataList',newest:'Most recent measurement file: it ends where service mode was started'});
 document.querySelectorAll('button[data-field]').forEach(b=>b.onclick=async()=>{const input=b.parentElement.querySelector('input');
- const res=await api('/api/config/field',{field:b.dataset.field,value:input.value.trim()});show($('settingsMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();});
+ const res=await api('/api/config/field',{field:b.dataset.field,value:input.value.trim()});show($(b.dataset.field==='wifi.hostname'?'hostMsg':'settingsMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();});
 // A normal config setting (no single-field API): saves the stored config with the new value.
 $('saveStartupWin').onclick=async()=>{const v=$('startupWin').value.trim();
  if(!/^\d+$/.test(v)||+v>3600){show($('settingsMsg'),{ok:false,error:'enter 0 to 3600 seconds'});return;}
@@ -181,7 +218,7 @@ $('saveStartupWin').onclick=async()=>{const v=$('startupWin').value.trim();
  const res=await api('/api/config',JSON.stringify(r.config));show($('settingsMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();};
 $('saveAppKey').onclick=async()=>{const res=await api('/api/appkey',{appKey:$('appKey').value.trim()});show($('settingsMsg'),res,'AppKey saved. Restart to apply.');if(res.ok){$('appKey').value='';loadConfig();}};
 $('saveSvcPw').onclick=async()=>{const res=await api('/api/service-password',{password:$('svcPw').value});
- show($('settingsMsg'),res,'Password saved. After the restart, join this WiFi with the new password.');if(res.ok){$('svcPw').value='';loadStatus();}};
+ show($('settingsMsg'),res,ownWifi?'Password saved. After the restart, join this WiFi with the new password.':'Password saved. Use it from now on (user admin).');if(res.ok){$('svcPw').value='';loadStatus();}};
 $('saveCfg').onclick=async()=>{let txt=$('cfg').value;try{txt=JSON.stringify(JSON.parse(txt));}catch(e){$('cfgMsg').textContent='Error: not valid JSON ('+e.message+')';$('cfgMsg').className='msg error';return;}
  const res=await api('/api/config',txt);show($('cfgMsg'),res,'Saved. Restart to apply.');if(res.ok)loadConfig();};
 $('loadCfg').onclick=loadConfig;
@@ -189,9 +226,26 @@ $('loadCfg').onclick=loadConfig;
 function ask(msg,text,yes,onYes){msg.textContent=text+' ';const y=document.createElement('button'),n=document.createElement('button');
  y.textContent=yes;n.textContent='Cancel';n.className='sec';n.style.marginLeft='8px';msg.appendChild(document.createElement('br'));msg.appendChild(y);msg.appendChild(n);
  y.onclick=()=>{msg.textContent='';onYes();};n.onclick=()=>{msg.textContent='';};}
+// Waits until the box answers again in another mode (or at all), then reloads the page.
+function reloadWhenBack(msg){const was=live;let tries=0;const t=setInterval(async()=>{if(++tries>60){clearInterval(t);msg.textContent='The box does not answer yet. Reload this page later.';return;}
+ try{const r=await fetch('/api/status',{signal:AbortSignal.timeout(2500)});const s=await r.json();if((s.mode==='live')!==was||s.service.uptimeS<60){clearInterval(t);location.reload();}}catch(e){}},3000);}
+async function restart(msg,text){try{const r=await api('/api/reboot',{});if(!r.ok){msg.textContent='Error: '+r.error;return;}msg.textContent=text;if(!ownWifi)reloadWhenBack(msg);}
+ catch(e){msg.textContent='No answer from the box. If it does not restart, try again.';}}
+$('netList').onchange=()=>{if($('netList').value){$('ssid').value=$('netList').value;$('psk').value='';$('psk').focus();}};
+$('saveWifi').onclick=()=>{const o=$('netList').selectedOptions[0];
+ if($('psk').value||(o&&o.value===$('ssid').value&&o.dataset.open))saveWifi();
+ else ask($('wifiMsg'),'No password entered. Is "'+$('ssid').value+'" really an open network?','Yes, without password',saveWifi);};
+async function saveWifi(){const msg=$('wifiMsg'),ssid=$('ssid').value;const res=await api('/api/wifi',{ssid,password:$('psk').value});
+ if(!res.ok){show(msg,res);return;}$('psk').value='';const host=$('hostname').value||'sensebox';msg.className='msg ok';
+ await restart(msg,'Saved. The box restarts and connects to "'+ssid+'". Connect this device to the same WiFi and open http://'+host+'.local/ in about a minute. If that fails, the box opens its own WiFi again.');}
+$('forgetWifi').onclick=()=>ask($('wifiMsg'),'Remove the stored network? The box restarts and opens its own WiFi (unless LoRaWAN is set up).','Yes, remove',async()=>{
+ const res=await api('/api/wifi/forget',{});if(!res.ok){show($('wifiMsg'),res);return;}await restart($('wifiMsg'),'Removed. The box restarts.');});
+$('noWifi').onclick=()=>ask($('wifiMsg'),'Only record to the SD card, without WiFi and without sending data? Hold BOOT for 3 seconds to get back to this page.','Yes, start measuring',async()=>{
+ const res=await api('/api/config/field',{field:'wifi.enabled',value:'false'});if(!res.ok){show($('wifiMsg'),res);return;}await restart($('wifiMsg'),'The box restarts and measures. You can close this page.');});
+$('maint').onclick=async()=>{const msg=$('rebootMsg');try{const r=await api('/api/maintenance',{});if(!r.ok){msg.textContent='Error: '+r.error;return;}
+ msg.textContent='Restarting into maintenance mode. This page reloads by itself.';reloadWhenBack(msg);}catch(e){msg.textContent='No answer from the box.';}};
 $('reboot').onclick=async()=>{
- try{await api('/api/reboot',{});$('rebootMsg').textContent='Restarting. You can close this page.';}
- catch(e){$('rebootMsg').textContent='No answer from the box. If it does not restart, try again.';}};
+ await restart($('rebootMsg'),ownWifi?'Restarting. You can close this page.':'Restarting. This page reloads by itself.');};
 $('fwUpload').onclick=()=>{const f=$('fwFile').files[0],msg=$('fwMsg'),bar=$('fwProgress');
  if(!f){msg.textContent='Choose a firmware file first.';return;}
  ask(msg,'Install '+f.name+' ('+Math.round(f.size/1024)+' KB)? The box restarts afterwards.','Yes, install',()=>{
@@ -201,9 +255,16 @@ $('fwUpload').onclick=()=>{const f=$('fwFile').files[0],msg=$('fwMsg'),bar=$('fw
   if(r.ok){bar.value=100;msg.textContent='Firmware '+(r.version||'')+' installed. The box restarts now and checks it for 2 minutes; this page stops working.';}
   else{bar.hidden=true;msg.textContent='Not installed: '+(r.error||('HTTP '+x.status));$('fwUpload').disabled=false;}uploading=false;};
  x.onerror=()=>{uploading=false;msg.textContent='Upload failed (connection lost at '+bar.value+' %). Nothing was changed; try again. The serial log of the box shows the reason.';bar.hidden=true;$('fwUpload').disabled=false;};
- uploading=true;$('fwUpload').disabled=true;bar.hidden=false;bar.value=0;msg.textContent='Uploading…';x.open('POST','/api/ota');x.send(fd);});};
+ uploading=true;$('fwUpload').disabled=true;bar.hidden=false;bar.value=0;msg.textContent='Uploading…';x.open('POST','/api/ota');x.setRequestHeader('X-SenseBox','1');x.send(fd);});};
 let uploading=false;  // the box serves one connection at a time: no polling during an upload
 $('dlBefore').onclick=()=>{const name=($('title').textContent||'sensebox').replace(/[^\w.-]+/g,'_');
- saveText(name+'-log-before-service-mode.txt','# '+$('title').textContent+', log saved before service mode ('+$('savedWhen').textContent+')\n'+fmtLog(logBefore)+'\n');};
-loadStatus();loadConfig();loadLog();setInterval(()=>{if(uploading)return;api('/api/status').then(st=>{serviceInfo(st.service);savedWhen(st);}).catch(()=>{});},30000);
+ saveText(name+(live?'-log.txt':'-log-before-service-mode.txt'),'# '+$('title').textContent+(live?', log of '+new Date().toLocaleString():', log saved before service mode ('+$('savedWhen').textContent+')')+'\n'+fmtLog(logBefore)+'\n');};
+// In the user's WiFi only the status is open to everybody; the rest asks for the password, so it
+// is loaded when its card is opened.
+const loaders={wifiCard:loadWifi,settingsCard:loadConfig,logCard:loadLog};
+loadStatus().then(()=>{if(live)$('statusCard').open=true;
+ for(const id in loaders){if(ownWifi)loaders[id]();$(id).ontoggle=()=>{if($(id).open&&!ownWifi)loaders[id]();};}});
+let ticks=0;
+setInterval(()=>{if(uploading||document.hidden)return;++ticks;if(live){loadStatus().catch(()=>{});return;}
+ if(ticks%3===0)api('/api/status').then(st=>{serviceInfo(st.service);savedWhen(st);}).catch(()=>{});},10000);
 </script></body></html>

@@ -50,6 +50,19 @@ void test_set_name() {
   TEST_ASSERT_EQUAL_STRING("Olpe 017 Rathaus", g_cfg.name);  // unchanged after a failed edit
 }
 
+void test_set_hostname() {
+  TEST_ASSERT_EQUAL(static_cast<int>(Field::WifiHostname), static_cast<int>(fieldFromPath("wifi", "hostname")));
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::WifiHostname, "Balkon-2", g_err, sizeof(g_err)));
+  TEST_ASSERT_EQUAL_STRING("balkon-2", g_cfg.wifi.hostname);
+  TEST_ASSERT_TRUE(setField(g_cfg, fieldFromPath("wifi", "enabled"), "false", g_err, sizeof(g_err)));
+  TEST_ASSERT_FALSE(g_cfg.wifi.enabled);
+  TEST_ASSERT_FALSE(setField(g_cfg, Field::WifiEnabled, "maybe", g_err, sizeof(g_err)));
+  TEST_ASSERT_FALSE(setField(g_cfg, Field::WifiHostname, "mit leer", g_err, sizeof(g_err)));
+  TEST_ASSERT_FALSE(setField(g_cfg, Field::WifiHostname, "", g_err, sizeof(g_err)));
+  TEST_ASSERT_FALSE(setField(g_cfg, Field::WifiHostname, "a23456789012345678901234567890123", g_err, sizeof(g_err)));
+  TEST_ASSERT_EQUAL_STRING("balkon-2", g_cfg.wifi.hostname);
+}
+
 void test_set_euis_normalises_input() {
   TEST_ASSERT_TRUE(setField(g_cfg, Field::LoRaWanDevEui, "70b3d57ed0001234", g_err, sizeof(g_err)));
   TEST_ASSERT_EQUAL_STRING("70B3D57ED0001234", g_cfg.uplinks[0].lorawan.devEui);
@@ -94,6 +107,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_field_paths);
   RUN_TEST(test_set_name);
+  RUN_TEST(test_set_hostname);
   RUN_TEST(test_set_euis_normalises_input);
   RUN_TEST(test_invalid_euis_are_rejected);
   RUN_TEST(test_eui_without_lorawan_uplink);

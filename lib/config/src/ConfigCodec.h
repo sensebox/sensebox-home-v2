@@ -29,4 +29,7 @@ size_t encode(const StationConfig& cfg, char* buf, size_t cap, bool pretty = fal
 // Validates hex EUI strings: empty (= not set) or exactly 16 hex digits.
 bool isValidEui(const char* hex);
 
+// 1 to 32 characters, only a-z, 0-9 and "-" (not at the ends).
+bool isValidHostname(const char* name);
+
 }  // namespace config

@@ -5,11 +5,21 @@
 
 #include "StationConfig.h"
 #include "StatusSnapshot.h"
+#include "WifiStation.h"
 
-// Service mode (plan §4.8): WiFi access point + captive portal + web UI / REST API.
+// The box's web page and REST API (plan §4.8). Three kinds:
+//   AccessPoint  service mode with the box's own WiFi and captive portal (setup, BOOT button)
+//   Maintenance  service mode in the user's WiFi: same functions, same address as Live
+//   Live         normal operation of a WiFi station: live status and settings while measuring.
+//                SD card files and firmware upload block the main loop and need a lot of RAM, so
+//                they are refused here; the page offers a restart into Maintenance for them.
 //
-// Runs INSTEAD of normal operation (no sensors, no LoRaWAN): the MCU S2 has no PSRAM and the
-// WiFi stack alone needs a large part of the RAM. The status of normal operation comes from the
+// In the user's WiFi (Maintenance, Live) only the page and GET /api/status are open. Everything
+// else needs HTTP digest authentication (user "admin", the service password), and every POST the
+// header "X-SenseBox: 1", which other web sites can't make a browser send.
+//
+// Service mode runs INSTEAD of normal operation (no sensors, no LoRaWAN): the MCU S2 has no PSRAM
+// and the WiFi stack alone needs a large part of the RAM. The status of normal operation comes from the
 // snapshot taken before the restart. Leaving service mode = restart (reboot button in the web UI,
 // `reboot` on the console, power cycle, the inactivity timeout, or no device connected for
 // `idleExitSec`). Started at power-on (`startupWindowSec` > 0), it also ends if no device joins
@@ -26,6 +36,10 @@
 //   POST /api/config/field  {"field":"name"|"uplinks.devEui"|"uplinks.joinEui","value":"..."}
 //   POST /api/appkey        {"appKey":"<32 hex>"}  (write-only)
 //   POST /api/service-password {"password":"..."}  WiFi password of this AP (write-only)
+//   GET  /api/wifi          stored network name, host name, networks found before the AP started
+//   POST /api/wifi          {"ssid":"...","password":"..."}  (password write-only, "" = open)
+//   POST /api/wifi/forget   removes the stored network
+//   POST /api/maintenance   Live only: restart into Maintenance
 //   POST /api/reboot        restart into normal mode
 //   POST /api/ota           firmware update: multipart/form-data with the .bin file (any field
 //                           name); on success the box restarts into the new firmware
@@ -38,7 +52,23 @@
 
 class ServiceMode {
  public:
+  enum class Kind : uint8_t { AccessPoint, Maintenance, Live };
+
   struct Options {
+    Kind kind = Kind::AccessPoint;
+    // AccessPoint: nothing is set up yet, so it stays open until somebody sets up the box.
+    bool setup = false;
+    bool scanNetworks = false;         // AccessPoint: look for networks first (takes ~3 s)
+    const char* wifiError = nullptr;   // AccessPoint: why the stored network couldn't be used
+    WifiStation* wifi = nullptr;       // Maintenance, Live
+    // Live: fills the snapshot buffer with the current status.
+    const StatusSnapshot* (*liveStatus)() = nullptr;
+    // Live: saves the status and restarts into Maintenance; does not return.
+    void (*enterMaintenance)() = nullptr;
+    // Called right before a restart (flush the SD card).
+    void (*beforeRestart)() = nullptr;
+    // Returns a message if the box must not restart now (update being checked), else nullptr.
+    const char* (*restartBlocked)() = nullptr;
     const config::StationConfig* running = nullptr;
     const StatusSnapshot* snapshot = nullptr;  // nullptr if no valid snapshot
     const char* deviceSerial = "";             // for the SSID; MAC is used if empty
@@ -49,7 +79,7 @@ class ServiceMode {
     uint16_t startupWindowSec = 0;
   };
 
-  // Starts AP, DNS and web server. Returns false if WiFi or memory fails.
+  // Starts the web server, and for AccessPoint the WiFi network and DNS. Returns false if WiFi or memory fails.
   bool begin(const Options& options);
   // Call from the main loop. Restarts the box after the inactivity timeout or a reboot request.
   void loop(uint32_t nowMs);

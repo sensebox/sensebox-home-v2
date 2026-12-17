@@ -12,8 +12,8 @@
 enum class LedColor : uint8_t { Off, Green, White, Yellow, Red, Purple, Blue };
 
 struct LedSignals {
-  bool settingUp = false;      // white: joining LoRaWAN or sensors not started yet
-  bool connectFailed = false;  // yellow: LoRaWAN join failed / link lost / DevEUI or AppKey missing
+  bool settingUp = false;      // white: joining LoRaWAN, connecting to WiFi or sensors not started yet
+  bool connectFailed = false;  // yellow: LoRaWAN/WiFi join failed / link lost / DevEUI or AppKey missing
   bool sensorFailed = false;   // red blink: one or more sensors failed
   bool storageFailed = false;  // purple: SD card can't be read or written
   bool critical = false;       // steady red: config rejected, normal operation can't run

@@ -26,6 +26,9 @@ LedSignals fromHealth(const HealthRegistry& health) {
       } else if (h.status == ComponentStatus::Degraded) {
         out.settingUp = true;
       }
+    } else if (strcmp(h.name, "wifi") == 0) {
+      // Same scheme: Degraded without an error = still connecting for the first time.
+      if (h.status == ComponentStatus::Degraded) (h.errorCount > 0 ? out.connectFailed : out.settingUp) = true;
     } else if (startsWith(h.name, "sensor")) {
       // A sensor stays Unknown until its first reading.
       if (h.status == ComponentStatus::Error) out.sensorFailed = true;

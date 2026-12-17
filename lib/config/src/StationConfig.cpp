@@ -35,6 +35,13 @@ const Calibration* SensorConfig::calibration(Phenomenon p) const {
   return nullptr;
 }
 
+bool StationConfig::hasLoRaWan() const {
+  for (uint8_t i = 0; i < uplinkCount; ++i) {
+    if (isLoRaWan(uplinks[i].type)) return true;
+  }
+  return false;
+}
+
 const SensorConfig* StationConfig::sensorBySlot(uint8_t slot) const {
   for (uint8_t i = 0; i < sensorCount; ++i) {
     if (sensors[i].slot == slot) return &sensors[i];

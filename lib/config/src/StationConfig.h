@@ -24,6 +24,7 @@ constexpr size_t kNameLen = 32;
 constexpr size_t kTypeLen = 16;
 constexpr size_t kParamKeyLen = 24;
 constexpr size_t kEuiHexLen = 16;  // 8 bytes as hex, MSB first
+constexpr size_t kHostnameLen = 33;
 constexpr size_t kDeploymentJsonLen = 512;
 
 struct Calibration {
@@ -117,6 +118,15 @@ struct ServiceConfig {
   uint16_t startupWindowSec = 90;
 };
 
+// WiFi for normal operation. Only used without a LoRaWAN uplink (a station uses one of them).
+// The network name and password are secrets and not part of the config (wificred).
+struct WifiConfig {
+  // false: never use WiFi in normal operation. A station without LoRaWAN then only records to
+  // the SD card; with true it would wait in its access point until a network is set.
+  bool enabled = true;
+  char hostname[kHostnameLen] = "sensebox";  // http://<hostname>.local/
+};
+
 struct StationConfig {
   uint16_t schemaVersion = kSchemaVersion;
   char name[kNameLen] = {};
@@ -127,10 +137,12 @@ struct StationConfig {
   uint8_t uplinkCount = 0;
   StorageConfig storage;
   ServiceConfig service;
+  WifiConfig wifi;
   // Free-form deployment metadata (location, mounting height, shield, ...) as compact JSON.
   char deploymentJson[kDeploymentJsonLen] = "{}";
 
   const SensorConfig* sensorBySlot(uint8_t slot) const;
+  bool hasLoRaWan() const;
 };
 
 // An unconfigured station: no sensors, no uplinks.

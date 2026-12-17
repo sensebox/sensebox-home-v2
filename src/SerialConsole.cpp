@@ -12,6 +12,7 @@
 #include "SystemInfo.h"
 #include "Updater.h"
 #include "Version.h"
+#include "WifiCredentials.h"
 
 namespace {
 
@@ -98,10 +99,13 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     Serial.println("  config-set uplinks joinEui <hex>   LoRaWAN JoinEUI / AppEUI");
     Serial.println("  appkey <32 hex>                    store the LoRaWAN AppKey (MSB first); never printed");
     Serial.println("  service-password <password>        WiFi password of service mode (8-63 characters)");
+    Serial.println("  wifi <name> <password>             WiFi network for normal operation (\"My WiFi\" if it has spaces)");
+    Serial.println("  wifi-clear                         remove the stored WiFi network");
+    Serial.println("  config-set wifi hostname <name>    address in the network: http://<name>.local/");
     Serial.println("  log                                print the end of the log (from the SD card)");
     Serial.println("  service                            restart into service mode (WiFi access point and web page)");
     Serial.println("  reboot                             restart into normal mode (also leaves safe/service mode)");
-    Serial.println("config-set and appkey apply after 'reboot'. Service mode also: hold BOOT for 3 s, then release.");
+    Serial.println("config-set, appkey and wifi apply after 'reboot'. Service mode also: hold BOOT for 3 s, then release.");
   } else if (strcmp(line, "status") == 0) {
     printStatus(nowMs);
   } else if (strcmp(line, "config") == 0) {
@@ -114,6 +118,10 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     const bool ok = servicepw::set(arg, err, sizeof(err));
     printResult(ok, err, "ok: service-mode password stored");
     if (ok) LOGI("console", "service-mode password changed");
+  } else if (strcmp(line, "wifi") == 0 && arg != nullptr) {
+    setWifi(arg);
+  } else if (strcmp(line, "wifi-clear") == 0) {
+    printResult(wificred::clear(), "could not remove the WiFi network", "ok: WiFi network removed, reboot to apply");
   } else if (strcmp(line, "log") == 0) {
     printLog(nowMs);
   } else if (strcmp(line, "service") == 0) {
@@ -221,6 +229,20 @@ void SerialConsole::printStatus(uint32_t nowMs) {
                 static_cast<unsigned long>(ls.downlinks), ls.spreadingFactor, ls.lastRssi, ls.lastSnr,
                 static_cast<long>(ls.budgetMs));
 
+  if (app_.wifi.started()) {
+    char host[65];
+    char ip[16];
+    app_.wifi.hostname(host, sizeof(host));
+    app_.wifi.ip(ip, sizeof(ip));
+    if (app_.wifi.connected()) {
+      Serial.printf("wifi: connected, http://%s.local/ or http://%s/, RSSI %d dBm\n", host, ip, app_.wifi.rssi());
+    } else {
+      Serial.printf("wifi: not connected (%s)\n", WifiStation::reasonText(app_.wifi.failReason()));
+    }
+  } else {
+    Serial.printf("wifi: off, network %s\n", wificred::isSet() ? "stored" : "not set");
+  }
+
   const SdStore::Status sd = app_.storage.status();
   if (!sd.enabled) {
     // Safe mode never starts the store; otherwise only a failed buffer allocation leaves it off.
@@ -256,6 +278,29 @@ void SerialConsole::printConfig() {
   }
   Serial.println(buf.get());
   if (differs) Serial.println("(stored config differs from the running one: reboot to apply)");
+}
+
+// "<name> <password>"; the name in quotes if it contains spaces. No password = open network.
+void SerialConsole::setWifi(char* arg) {
+  char err[cfgedit::kErrLen];
+  char* rest = arg;
+  char* ssid;
+  if (*rest == '"') {
+    ssid = ++rest;
+    char* end = strchr(rest, '"');
+    if (end == nullptr) {
+      Serial.println("error: closing quote missing");
+      return;
+    }
+    *end = '\0';
+    rest = end + 1;
+    while (*rest == ' ') ++rest;
+  } else {
+    ssid = nextToken(rest);
+  }
+  printResult(wificred::set(ssid, rest, err, sizeof(err)), err, "ok: WiFi network stored, reboot to apply");
+  if (app_.config.hasLoRaWan()) Serial.println("note: this station uses LoRaWAN, so WiFi stays off in normal operation");
+  if (!app_.config.wifi.enabled) Serial.println("note: WiFi is switched off: config-set wifi enabled true");
 }
 
 void SerialConsole::configSet(char* arg) {

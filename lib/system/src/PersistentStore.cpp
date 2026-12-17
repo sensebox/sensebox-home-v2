@@ -76,6 +76,11 @@ bool setSecret(const char* key, const uint8_t* data, size_t len) {
   return ns.ok() && ns->putBytes(key, data, len) == len;
 }
 
+bool removeSecret(const char* key) {
+  Ns ns(kSecNs, false);
+  return ns.ok() && (!ns->isKey(key) || ns->remove(key));
+}
+
 bool hasSecret(const char* key) {
   Ns ns(kSecNs, true);
   return ns.ok() && ns->isKey(key) && ns->getBytesLength(key) > 0;

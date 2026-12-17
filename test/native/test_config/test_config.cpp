@@ -310,6 +310,30 @@ void test_service_settings_default_and_roundtrip() {
   TEST_ASSERT_EQUAL(15, g_cfg2.service.apTimeoutMin);
 }
 
+void test_wifi_settings() {
+  const char* minimal = "{\"schemaVersion\":1}";
+  TEST_ASSERT_TRUE(decode(minimal, strlen(minimal), g_cfg).ok);
+  TEST_ASSERT_TRUE(g_cfg.wifi.enabled);
+  TEST_ASSERT_EQUAL_STRING("sensebox", g_cfg.wifi.hostname);
+  TEST_ASSERT_FALSE(g_cfg.hasLoRaWan());
+
+  const char* json = "{\"schemaVersion\":1,\"wifi\":{\"enabled\":false,\"hostname\":\"balkon-2\"}}";
+  DecodeResult r = decode(json, strlen(json), g_cfg);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+  char out[4096];
+  const size_t len = encode(g_cfg, out, sizeof(out));
+  setDefaults(g_cfg2);
+  r = decode(out, len, g_cfg2);
+  TEST_ASSERT_TRUE_MESSAGE(r.ok, r.error);
+  TEST_ASSERT_FALSE(g_cfg2.wifi.enabled);
+  TEST_ASSERT_EQUAL_STRING("balkon-2", g_cfg2.wifi.hostname);
+
+  expectRejected("{\"schemaVersion\":1,\"wifi\":{\"hostname\":\"-x\"}}", "wifi.hostname");
+  expectRejected("{\"schemaVersion\":1,\"wifi\":{\"hostname\":\"Box 1\"}}", "wifi.hostname");
+  expectRejected("{\"schemaVersion\":1,\"wifi\":{\"hostname\":\"\"}}", "wifi.hostname");
+  expectRejected("{\"schemaVersion\":1,\"wifi\":{\"password\":\"geheim123\"}}", "wifi");
+}
+
 void test_removed_sd_switch_is_rejected() {
   const char* json = "{\"schemaVersion\":1,\"storage\":{\"sd\":\"auto\"}}";
   const DecodeResult r = decode(json, strlen(json), g_cfg);
@@ -326,6 +350,7 @@ int main() {
   RUN_TEST(test_migration_chain);
   RUN_TEST(test_migration_errors);
   RUN_TEST(test_decode_uses_migrations);
+  RUN_TEST(test_wifi_settings);
   RUN_TEST(test_removed_sd_switch_is_rejected);
   RUN_TEST(test_service_settings_default_and_roundtrip);
   RUN_TEST(test_readme_examples_decode);

@@ -8,6 +8,7 @@
 #include "SelfTest.h"
 #include "SensorManager.h"
 #include "StationConfig.h"
+#include "WifiStation.h"
 
 // Objects the serial console needs to inspect. Owned by main.cpp.
 struct App {
@@ -18,6 +19,7 @@ struct App {
   const LatestValues& latest;  // most recent value per sensor and phenomenon
   LmicTransport& lora;
   SdStore& storage;
+  const WifiStation& wifi;
   const SelfTest& selfTest;
   bool safeMode;
   bool serviceMode;  // sensors and LoRaWAN are not running; see BootMode.h

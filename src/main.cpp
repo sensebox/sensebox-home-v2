@@ -35,6 +35,8 @@
 #include "SystemInfo.h"
 #include "Updater.h"
 #include "Version.h"
+#include "WifiCredentials.h"
+#include "WifiStation.h"
 
 #if SBH_DEV_BUILD
 // config/olpe-template.json, embedded by board_build.embed_txtfiles (dev builds only).
@@ -46,10 +48,14 @@ namespace {
 constexpr const char* kTag = "main";
 // Normal and safe mode: one pass per second is enough for sensors, uplink and SD (LoRaWAN timing
 // lives in the LMIC task). While the button is held or console input waits, passes run faster.
-// Service mode: every HTTP request and DNS query waits for the next pass, so it stays at 100 ms.
+// With the web page running (service mode, WiFi stations) every HTTP request and DNS query waits
+// for the next pass, so it stays at 100 ms.
 constexpr uint32_t kLoopPeriodMs = 1000;
 constexpr uint32_t kFastLoopPeriodMs = 50;
-constexpr uint32_t kServiceLoopPeriodMs = 100;
+constexpr uint32_t kWebLoopPeriodMs = 100;
+// Access point opened because the stored WiFi network can't be reached: closes after this time
+// without activity, then the box measures and keeps trying in the background.
+constexpr uint16_t kWifiFailedApMin = 10;
 constexpr uint32_t kStatusLogIntervalMs = 5u * 60u * 1000u;
 
 uint64_t uptimeMs() { return sysinfo::uptimeMs(); }
@@ -94,13 +100,15 @@ SdStore g_sd(g_sdCard, g_clock, g_health);
 SinkFanout g_windowMeans;  // 10-min means of the uplink: log + SD card
 SelfTest g_selfTest;       // after an OTA update: keep the new firmware or roll back
 updater::RunningInfo g_running{};
+WifiStation g_wifi(g_clock, g_health);
+BootPlan g_plan;           // what this boot runs
 
 StatusLed g_led;
 ButtonDetector g_button;
 BootGuard g_bootGuard;
-App g_app{g_clock, g_health, g_config, g_sensors, g_latest, g_lora, g_sd, g_selfTest, false, false};
-void enterServiceMode(uint32_t nowMs);
-SerialConsole g_console(g_app, enterServiceMode);
+App g_app{g_clock, g_health, g_config, g_sensors, g_latest, g_lora, g_sd, g_wifi, g_selfTest, false, false};
+void enterServiceAp(uint32_t nowMs);
+SerialConsole g_console(g_app, enterServiceAp);
 ServiceMode g_service;
 
 HealthRegistry::Id g_configHealth = HealthRegistry::kInvalid;
@@ -197,15 +205,17 @@ void periodicStatusLog(uint32_t nowMs) {
 }
 
 // Saves the status of normal operation and restarts into service mode (plan §4.8).
-void enterServiceMode(uint32_t nowMs) {
+void enterServiceMode(uint32_t nowMs, BootRequest request, uint8_t detail = 0) {
   LOGI(kTag, "restarting into service mode");
   g_sd.flushNow(nowMs);
   captureStatus(g_app, g_latest, nowMs, bootmode::snapshot());
-  bootmode::requestServiceMode();
+  bootmode::request(request, detail);
   Serial.flush();
   delay(100);
   ESP.restart();
 }
+
+void enterServiceAp(uint32_t nowMs) { enterServiceMode(nowMs, BootRequest::ServiceAp); }
 
 bool configAccepted() {
   ComponentHealth h;
@@ -246,7 +256,7 @@ void handleButton(uint32_t nowMs) {
     g_led.setMode(StatusLed::Mode::ServiceMode);
     LOGI(kTag, "service mode requested: release the button");
   }
-  if (g_serviceRequested && !g_button.pressed()) enterServiceMode(nowMs);
+  if (g_serviceRequested && !g_button.pressed()) enterServiceAp(nowMs);
 }
 
 // Fixed loop rate without catch-up bursts: waits the rest of the period after this pass's work.
@@ -259,14 +269,29 @@ bool wantsFastLoop() {
   return g_serviceRequested || g_button.pressed() || board::serviceButtonPressed() || Serial.available() > 0;
 }
 
-// Service mode at power-on (service.startupWindowSec): only after a power-on or the reset button,
-// not after software restarts (leaving service mode, console `reboot`, OTA) or crashes, so leaving
-// the window by a restart starts normal mode. Never while a fresh update waits for its self-test.
-bool wantsStartupServiceMode() {
-  return g_config.service.startupWindowSec > 0 && sysinfo::lastResetWasPowerOn() && !g_running.pendingVerify;
+// --- callbacks of the web page -------------------------------------------------------------
+
+// Live status for the web page. Uses the snapshot area in RTC memory, which is free during
+// normal operation, so it costs no heap.
+const StatusSnapshot* liveStatus() {
+  captureStatus(g_app, g_latest, millis(), bootmode::snapshot());
+  return &bootmode::snapshot();
 }
 
-void startServiceMode(bool startup) {
+void enterMaintenance() { enterServiceMode(millis(), BootRequest::ServiceWifi); }
+
+void beforeWebRestart() {
+  persist::saveUnhealthyBoots(0);  // a requested restart is never a crash
+  g_sd.flushNow(millis());
+}
+
+const char* restartBlocked() {
+  return g_selfTest.running() ? "the new firmware is being checked for 2 minutes, please try again later" : nullptr;
+}
+
+void apSsid(char* out, size_t cap) { serviceApSsid(out, cap, g_identity.serial); }
+
+void startServiceMode(uint8_t failReason) {
   sysinfo::breadcrumb("service");
   g_led.setMode(StatusLed::Mode::ServiceMode);
   // The web server can wait up to 5 s for a slow client (e.g. a POST body that stalls); with the
@@ -274,19 +299,82 @@ void startServiceMode(bool startup) {
   sysinfo::watchdogSetTimeout(15000);
   const StatusSnapshot& snap = bootmode::snapshot();
   const bool haveSnapshot = snapshot::isValid(snap);
-  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s", startup ? " (power-on)" : "",
+  const bool powerOn = g_plan.why == BootPlan::Why::PowerOn;
+  const bool setup = g_plan.why == BootPlan::Why::Setup;
+  const bool wifiFailed = g_plan.why == BootPlan::Why::WifiFailed;
+  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s",
+       powerOn ? " (power-on)" : (setup ? " (nothing set up yet)" : (wifiFailed ? " (WiFi not reachable)" : "")),
        haveSnapshot ? "" : " (no saved status)");
 
   ServiceMode::Options options;
+  options.kind = g_plan.wifi ? ServiceMode::Kind::Maintenance : ServiceMode::Kind::AccessPoint;
+  options.setup = setup;
+  options.scanNetworks = g_config.wifi.enabled && !g_config.hasLoRaWan();
+  options.wifiError = wifiFailed ? WifiStation::reasonText(failReason) : nullptr;
+  options.wifi = g_plan.wifi ? &g_wifi : nullptr;
+  options.beforeRestart = beforeWebRestart;
   options.running = &g_config;
   options.snapshot = haveSnapshot ? &snap : nullptr;
   options.deviceSerial = g_identity.serial;
   options.boardRevision = g_identity.hardware;
-  options.apTimeoutMin = g_config.service.apTimeoutMin;
+  options.apTimeoutMin = wifiFailed ? kWifiFailedApMin : g_config.service.apTimeoutMin;
   options.idleExitSec = g_config.service.idleExitSec;
-  options.startupWindowSec = startup ? g_config.service.startupWindowSec : 0;
+  options.startupWindowSec = powerOn ? g_config.service.startupWindowSec : 0;
+  if (g_plan.wifi) {
+    char ap[33];
+    apSsid(ap, sizeof(ap));
+    g_wifi.begin(g_config.wifi.hostname, ap, millis());
+  }
   if (!g_service.begin(options)) {
+    if (g_plan.wifi) {  // e.g. the network was removed meanwhile: don't get stuck here
+      LOGE(kTag, "maintenance mode could not start, back to normal mode");
+      Serial.flush();
+      delay(100);
+      ESP.restart();
+    }
     LOGE(kTag, "service mode could not start; console still works, 'reboot' to return to normal mode");
+  }
+}
+
+// Normal operation of a WiFi station: connection and web page next to the measurements.
+void startWifi() {
+  sysinfo::breadcrumb("setup:wifi");
+  char ap[33];
+  apSsid(ap, sizeof(ap));
+  if (!g_wifi.begin(g_config.wifi.hostname, ap, millis())) return;
+  sysinfo::watchdogSetTimeout(15000);  // as in service mode
+  ServiceMode::Options options;
+  options.kind = ServiceMode::Kind::Live;
+  options.wifi = &g_wifi;
+  options.liveStatus = liveStatus;
+  options.enterMaintenance = enterMaintenance;
+  options.beforeRestart = beforeWebRestart;
+  options.restartBlocked = restartBlocked;
+  options.running = &g_config;
+  options.deviceSerial = g_identity.serial;
+  options.boardRevision = g_identity.hardware;
+  options.apTimeoutMin = g_config.service.apTimeoutMin;
+  if (!g_service.begin(options)) LOGE(kTag, "the web page could not start");
+}
+
+void tickWifi(uint32_t nowMs) {
+  const WifiLink::Event event = g_wifi.tick(nowMs);
+  if (event == WifiLink::Event::Connected) {
+    bootmode::setApFallbackUsed(false);
+  } else if (event == WifiLink::Event::StartupFailed) {
+    if (g_app.serviceMode) {
+      LOGW(kTag, "maintenance mode: WiFi not reachable, back to normal mode");
+      Serial.flush();
+      delay(100);
+      ESP.restart();
+    }
+    // Only once per start, and never during the self-test of an update (a restart would roll it back).
+    if (!bootmode::apFallbackUsed() && !g_selfTest.running()) {
+      LOGW(kTag, "WiFi not reachable: opening the access point for %u min", kWifiFailedApMin);
+      bootmode::setApFallbackUsed(true);
+      enterServiceMode(nowMs, BootRequest::WifiFailed, g_wifi.failReason());
+    }
+    LOGW(kTag, "WiFi not reachable: measuring, trying again in the background");
   }
 }
 
@@ -314,12 +402,12 @@ void setup() {
   if (sysinfo::previousBreadcrumb()[0] != '\0') LOGW(kTag, "previous run stopped in: %s", sysinfo::previousBreadcrumb());
 
   // One-shot: consumed now, so any later restart is a normal start again.
-  g_app.serviceMode = bootmode::consumeServiceModeRequest();
-  if (!g_app.serviceMode) snapshot::invalidate(bootmode::snapshot());
+  uint8_t requestDetail = 0;
+  const BootRequest request = bootmode::consumeRequest(sysinfo::lastResetWasPowerOn(), requestDetail);
+  if (request == BootRequest::None) snapshot::invalidate(bootmode::snapshot());
 
   persist::begin();
   persist::saveUnhealthyBoots(g_bootGuard.onBoot(persist::loadUnhealthyBoots(), sysinfo::lastResetWasAbnormal()));
-  g_app.safeMode = g_bootGuard.safeMode();
 
   if (persist::loadIdentity(g_identity)) {
     LOGI(kTag, "device %s, hardware %s, batch %s", g_identity.serial, g_identity.hardware, g_identity.batch);
@@ -328,20 +416,25 @@ void setup() {
   }
 
   loadConfig();
-  // Decided after the config is loaded (the window length is a config setting). Safe mode is not
-  // possible here: a power-on is a normal start for the boot guard.
-  bool startupService = false;
-  if (!g_app.serviceMode && wantsStartupServiceMode()) {
-    g_app.serviceMode = true;
-    startupService = true;
-  }
+  BootInputs inputs;
+  inputs.request = request;
+  inputs.safeMode = g_bootGuard.safeMode();
+  inputs.powerOn = sysinfo::lastResetWasPowerOn();
+  inputs.updatePending = g_running.pendingVerify;
+  inputs.loRaWan = g_config.hasLoRaWan();
+  inputs.wifiEnabled = g_config.wifi.enabled;
+  inputs.wifiCredentials = wificred::isSet();
+  inputs.startupWindowSec = g_config.service.startupWindowSec;
+  g_plan = planBoot(inputs);
+  g_app.serviceMode = g_plan.mode == BootPlan::Mode::Service;
+  g_app.safeMode = g_plan.mode == BootPlan::Mode::Safe;
 
   // The self-test runs in normal (and safe) mode. A fresh update that starts in service mode is
   // rolled back by the next restart, because nothing marks it valid.
   g_selfTest.begin(g_running.pendingVerify && !g_app.serviceMode);
 
   if (g_app.serviceMode) {
-    startServiceMode(startupService);
+    startServiceMode(requestDetail);
   } else if (g_app.safeMode) {
     LOGE(kTag, "SAFE MODE: %u crashes in a row without reaching a healthy state; sensors and uplinks stay off",
          g_bootGuard.unhealthyBoots());
@@ -372,6 +465,7 @@ void setup() {
 
     sysinfo::breadcrumb("setup:uplinks");
     startUplinks();
+    if (g_plan.wifi) startWifi();
     g_led.setMode(StatusLed::Mode::Health);
   }
 
@@ -387,11 +481,12 @@ void loop() {
 
   if (g_app.serviceMode) {
     // Nothing of normal operation runs; the BOOT button is ignored (leave by restarting).
+    tickWifi(nowMs);
     g_service.loop(nowMs);
     if (Serial.available() > 0) g_service.markActivity();
     g_console.poll(nowMs);
     g_led.poll(nowMs);
-    waitForNextPass(nowMs, kServiceLoopPeriodMs);
+    waitForNextPass(nowMs, kWebLoopPeriodMs);
     return;
   }
 
@@ -400,6 +495,10 @@ void loop() {
     g_lora.poll(nowMs);
     if (g_uplink != nullptr) g_uplink->tick(nowMs);
     g_sd.tick(nowMs);
+    if (g_plan.wifi) {
+      tickWifi(nowMs);
+      g_service.loop(nowMs);
+    }
   }
   if (g_bootGuard.tick(nowMs)) {
     persist::saveUnhealthyBoots(0);
@@ -412,5 +511,5 @@ void loop() {
   g_led.poll(nowMs);
   periodicStatusLog(nowMs);
 
-  waitForNextPass(nowMs, wantsFastLoop() ? kFastLoopPeriodMs : kLoopPeriodMs);
+  waitForNextPass(nowMs, wantsFastLoop() ? kFastLoopPeriodMs : (g_plan.wifi ? kWebLoopPeriodMs : kLoopPeriodMs));
 }

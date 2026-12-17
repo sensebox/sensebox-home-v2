@@ -27,8 +27,10 @@ bool backupConfigJson(const char* json);
 namespace secret {
 constexpr const char* kLoRaAppKey = "lora_appkey";       // 16 bytes
 constexpr const char* kServicePassword = "service_pw";  // 8-63 ASCII characters (WPA2)
+constexpr const char* kWifi = "wifi";  // network name and password, see WifiCredentials.h
 }
 bool setSecret(const char* key, const uint8_t* data, size_t len);
+bool removeSecret(const char* key);
 bool hasSecret(const char* key);
 size_t readSecret(const char* key, uint8_t* out, size_t cap);
 

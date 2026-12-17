@@ -43,6 +43,8 @@ Field fieldFromPath(const char* group, const char* key) {
     if (equalsIgnoreCase(key, "devEui")) return Field::LoRaWanDevEui;
     if (equalsIgnoreCase(key, "joinEui") || equalsIgnoreCase(key, "appEui")) return Field::LoRaWanJoinEui;
   }
+  if (equalsIgnoreCase(group, "wifi") && equalsIgnoreCase(key, "hostname")) return Field::WifiHostname;
+  if (equalsIgnoreCase(group, "wifi") && equalsIgnoreCase(key, "enabled")) return Field::WifiEnabled;
   return Field::Unknown;
 }
 
@@ -77,6 +79,27 @@ bool setField(StationConfig& cfg, Field field, const char* value, char* err, siz
       strcpy(field == Field::LoRaWanDevEui ? lw->devEui : lw->joinEui, eui);
       return true;
     }
+    case Field::WifiHostname: {
+      char name[kHostnameLen] = {};
+      const size_t len = strlen(value);
+      for (size_t i = 0; i < len && i + 1 < sizeof(name); ++i) {
+        name[i] = static_cast<char>(tolower(static_cast<unsigned char>(value[i])));
+      }
+      if (len >= sizeof(name) || !isValidHostname(name)) {
+        snprintf(err, errLen, "host name: 1 to %u characters, only a-z, 0-9 and '-' (not at the ends)",
+                 static_cast<unsigned>(kHostnameLen - 1));
+        return false;
+      }
+      strcpy(cfg.wifi.hostname, name);
+      return true;
+    }
+    case Field::WifiEnabled:
+      if (!equalsIgnoreCase(value, "true") && !equalsIgnoreCase(value, "false")) {
+        snprintf(err, errLen, "must be true or false");
+        return false;
+      }
+      cfg.wifi.enabled = equalsIgnoreCase(value, "true");
+      return true;
     case Field::Unknown: break;
   }
   snprintf(err, errLen, "unknown field");

@@ -6,6 +6,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_mac.h>
+#include <mdns.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@
 #include "Version.h"
 #include "NoClientExit.h"
 #include "WebUi.h"
+#include "WifiCredentials.h"
 
 namespace {
 
@@ -33,6 +35,12 @@ constexpr uint32_t kLowHeapWarning = 30000;
 // The SD card isn't used in service mode, except while a file request runs: mounting it
 // costs ~5-9 KB of heap (FAT structures, file buffer), which must not starve WiFi.
 constexpr uint32_t kMinHeapForSd = 16000;
+// Live: below this the measurements come first and requests are refused. A request takes the
+// response buffer plus the JSON document, ~14 KB together.
+constexpr uint32_t kMinHeapLive = 18000;
+constexpr const char* kUser = "admin";
+constexpr const char* kRealm = "senseBox";
+constexpr const char* kPostHeader = "X-SenseBox";
 constexpr size_t kMaxListedFiles = 40;  // newest files only
 constexpr size_t kDownloadChunk = 1436;  // one TCP segment
 
@@ -55,8 +63,22 @@ struct Context {
   uint32_t uploadMaxGapMs = 0;
   size_t uploadLastLogBytes = 0;
   updater::RunningInfo running{};
+  bool uploadAllowed = false;
+  bool toMaintenance = false;  // the pending restart goes into Maintenance
+  wifinames::NetworkList* networks = nullptr;  // found before the access point started
 };
 Context g;
+
+using Kind = ServiceMode::Kind;
+bool inUsersNetwork() { return g.options.kind != Kind::AccessPoint; }
+bool live() { return g.options.kind == Kind::Live; }
+
+void restartNow() {
+  if (g.options.beforeRestart != nullptr) g.options.beforeRestart();
+  Serial.flush();
+  delay(100);
+  ESP.restart();
+}
 
 // Starts a request: marks activity (unless it is automatic, like the UI's status poll) and
 // allocates the response buffer for this request.
@@ -89,6 +111,60 @@ void sendResult(bool ok, const char* err) {
   sendJson(ok ? 200 : 400, g.response, len);
 }
 
+// Error answer without the per-request response buffer (little RAM needed). `msg` is plain ASCII
+// without quotes.
+void sendSmallError(const char* msg, int code = 400) {
+  char json[160];
+  const int n = snprintf(json, sizeof(json), "{\"ok\":false,\"error\":\"%s\"}", msg);
+  sendJson(code, json, static_cast<size_t>(n));
+}
+
+bool enoughHeap() {
+  if (!live() || sysinfo::freeHeap() >= kMinHeapLive) return true;
+  LOGW(kTag, "web request refused: only %lu bytes of heap free", static_cast<unsigned long>(sysinfo::freeHeap()));
+  sendSmallError("not enough memory right now, try again", 503);
+  return false;
+}
+
+bool passwordOk() {
+  char password[servicepw::kMaxLen + 1];
+  bool isDefault = false;
+  if (!servicepw::get(password, sizeof(password), isDefault)) return false;
+  const bool ok = g.server->authenticate(kUser, password);
+  memset(password, 0, sizeof(password));
+  return ok;
+}
+
+// In the box's own access point the WPA2 password is the protection. In the user's network
+// everything but the page itself and the status needs the service password.
+bool authorize() {
+  if (!inUsersNetwork()) return true;
+  if (g.server->method() == HTTP_POST && !g.server->hasHeader(kPostHeader)) {
+    sendSmallError("request header X-SenseBox missing", 403);
+    return false;
+  }
+  if (passwordOk()) return true;
+  g.server->requestAuthentication(DIGEST_AUTH, kRealm);
+  return false;
+}
+
+// Registers a handler that needs authorization.
+void route(const char* uri, HTTPMethod method, void (*handler)()) {
+  g.server->on(uri, method, [handler] {
+    if (authorize() && enoughHeap()) handler();
+  });
+}
+
+const StatusSnapshot* currentStatus() {
+  return live() && g.options.liveStatus != nullptr ? g.options.liveStatus() : g.options.snapshot;
+}
+
+bool refusedWhileLive() {
+  if (!live()) return false;
+  sendSmallError("only available in maintenance mode", 409);
+  return true;
+}
+
 // Parses the request body as JSON object. Sends an error and returns false if that fails.
 bool readBody(JsonDocument& doc) {
   if (!g.server->hasArg("plain")) {
@@ -114,16 +190,28 @@ void handleIndex() {
 void handleStatus() {
   // Polled by an open page every 30 s: does not count as activity, or a forgotten tab would keep
   // service mode open forever.
+  if (!enoughHeap()) return;
   auto buf = beginRequest(false);
   if (outOfMemory(buf)) return;
   const uint32_t now = millis();
   ServiceMode mode;
+  char host[MDNS_NAME_BUF_LEN] = {};
+  char ip[16] = {};
+  int rssi = 0;
+  if (g.options.wifi != nullptr) {
+    g.options.wifi->hostname(host, sizeof(host));
+    g.options.wifi->ip(ip, sizeof(ip));
+    rssi = g.options.wifi->rssi();
+  }
+  const StatusSnapshot* snap = currentStatus();
   int n = snprintf(g.response, kResponseSize,
-                   "{\"mode\":\"service\",\"firmware\":\"%s\",\"service\":{\"ssid\":\"%s\",\"clients\":%u,"
+                   "{\"mode\":\"%s\",\"firmware\":\"%s\",\"network\":{\"own\":%s,\"host\":\"%s\",\"ip\":\"%s\",\"rssi\":%d},"
+                   "\"service\":{\"setup\":%s,\"ssid\":\"%s\",\"clients\":%u,"
                    "\"uptimeS\":%lu,\"secondsLeft\":%lu,\"apTimeoutMin\":%u,\"noClientExitS\":%lu,"
                    "\"startup\":%s,\"defaultPassword\":%s,\"freeHeap\":%lu,\"minFreeHeap\":%lu},"
                    "\"slot\":\"%s\",\"lastUpdateRolledBack\":%s,\"snapshot\":",
-                   SBH_FW_VERSION, g.ssid, mode.clients(), static_cast<unsigned long>(sysinfo::uptimeMs() / 1000),
+                   live() ? "live" : "service", SBH_FW_VERSION, inUsersNetwork() ? "false" : "true", host, ip, rssi,
+                   g.options.setup ? "true" : "false", g.ssid, mode.clients(), static_cast<unsigned long>(sysinfo::uptimeMs() / 1000),
                    static_cast<unsigned long>(mode.secondsLeft(now)), g.options.apTimeoutMin,
                    static_cast<unsigned long>(g.noClientExit.secondsLeft(mode.clients(), now)),
                    g.options.startupWindowSec > 0 ? "true" : "false", servicepw::isSet() ? "false" : "true",
@@ -131,8 +219,8 @@ void handleStatus() {
                    g.running.partition, g.running.previousRolledBack ? "true" : "false");
   size_t len = static_cast<size_t>(n);
   size_t snapLen = 0;
-  if (g.options.snapshot != nullptr) {
-    snapLen = snapshot::toJson(*g.options.snapshot, g.response + len, kResponseSize - len - 2, false);
+  if (snap != nullptr) {
+    snapLen = snapshot::toJson(*snap, g.response + len, kResponseSize - len - 2, false);
   }
   if (snapLen == 0) {
     memcpy(g.response + len, "null", 4);
@@ -149,8 +237,9 @@ void handleLog() {
   if (outOfMemory(buf)) return;
   JsonDocument doc;
   JsonArray before = doc["before"].to<JsonArray>();
-  if (g.options.snapshot != nullptr) {
-    const StatusSnapshot& s = *g.options.snapshot;
+  const StatusSnapshot* snap = currentStatus();
+  if (snap != nullptr) {
+    const StatusSnapshot& s = *snap;
     for (uint8_t i = 0; i < s.logCount; ++i) {
       JsonObject o = before.add<JsonObject>();
       o["uptimeS"] = s.log[i].uptimeS;
@@ -242,9 +331,82 @@ void handlePostServicePassword() {
   sendResult(ok, err);
 }
 
+void handleGetWifi() {
+  auto buf = beginRequest();
+  if (outOfMemory(buf)) return;
+  wificred::Credentials c;
+  const bool set = wificred::get(c);
+  memset(c.password, 0, sizeof(c.password));
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["set"] = set;
+  doc["ssid"] = set ? c.ssid : "";
+  doc["enabled"] = g.options.running->wifi.enabled;
+  doc["hostname"] = g.options.running->wifi.hostname;
+  doc["loRaWan"] = g.options.running->hasLoRaWan();  // then WiFi isn't used in normal operation
+  if (g.options.wifiError != nullptr) doc["error"] = g.options.wifiError;
+  JsonArray list = doc["networks"].to<JsonArray>();
+  for (size_t i = 0; g.networks != nullptr && i < g.networks->count(); ++i) {
+    JsonObject o = list.add<JsonObject>();
+    o["ssid"] = g.networks->at(i).ssid;
+    o["rssi"] = g.networks->at(i).rssi;
+    o["secured"] = g.networks->at(i).secured;
+  }
+  const size_t len = serializeJson(doc, g.response, kResponseSize);
+  sendJson(200, g.response, len);
+}
+
+void handlePostWifi() {
+  auto buf = beginRequest();
+  if (outOfMemory(buf)) return;
+  JsonDocument doc;
+  if (!readBody(doc)) return;
+  if (!doc["password"].is<const char*>()) {
+    sendResult(false, "password missing (empty for an open network)");
+    return;
+  }
+  char err[cfgedit::kErrLen];
+  bool ok = wificred::set(doc["ssid"] | "", doc["password"] | "", err, sizeof(err));
+  // Setting a network means wanting to use it.
+  if (ok && !g.options.running->wifi.enabled) {
+    ok = cfgedit::setField("wifi", "enabled", "true", *g.options.running, err, sizeof(err));
+  }
+  sendResult(ok, err);
+}
+
+void handleForgetWifi() {
+  auto buf = beginRequest();
+  if (outOfMemory(buf)) return;
+  const bool ok = wificred::clear();
+  if (ok) LOGI(kTag, "stored WiFi network removed");
+  sendResult(ok, "could not remove the WiFi network");
+}
+
+bool restartBlocked() {
+  const char* why = g.options.restartBlocked != nullptr ? g.options.restartBlocked() : nullptr;
+  if (why == nullptr) return false;
+  sendResult(false, why);
+  return true;
+}
+
+void handleMaintenance() {
+  auto buf = beginRequest();
+  if (outOfMemory(buf)) return;
+  if (!live() || g.options.enterMaintenance == nullptr) {
+    sendResult(false, "already in service mode");
+    return;
+  }
+  if (restartBlocked()) return;
+  sendResult(true, "");
+  g.toMaintenance = true;
+  g.rebootPending = true;
+  g.rebootAtMs = millis() + kRebootDelayMs;
+}
+
 void handleReboot() {
   auto buf = beginRequest();
   if (outOfMemory(buf)) return;
+  if (restartBlocked()) return;
   sendResult(true, "");
   LOGI(kTag, "reboot requested from the web UI");
   g.rebootPending = true;
@@ -264,13 +426,7 @@ void pauseDns(bool pause) {
 
 // --- log and measurement files on the SD card ------------------------------------------
 
-// Error answer without the per-request response buffer: the SD handlers leave the heap to the
-// card (sendResult() needs beginRequest()'s buffer).
-void sendSmallError(const char* msg) {
-  char json[160];
-  const int n = snprintf(json, sizeof(json), "{\"ok\":false,\"error\":\"%s\"}", msg);
-  sendJson(400, json, static_cast<size_t>(n));
-}
+// The SD handlers answer errors with sendSmallError(): they leave the heap to the card.
 
 // Mounts the card for the lifetime of one request.
 class SdSession {
@@ -341,6 +497,7 @@ void onSdFile(const char* name, void* p) {
 }
 
 void handleSdList(const SdKind& kind) {
+  if (refusedWhileLive()) return;
   g.lastActivityMs = millis();
   sysinfo::watchdogFeed();
   auto scan = sysinfo::makeTemp<FileScan>();
@@ -408,6 +565,7 @@ void pauseDns(bool pause);
 
 // Streams one file. The download blocks the main loop, so the watchdog is fed per chunk.
 void handleSdFile(const SdKind& kind) {
+  if (refusedWhileLive()) return;
   g.lastActivityMs = millis();
   const String& name = g.server->arg("name");
   uint32_t boot;
@@ -462,6 +620,11 @@ void handleOtaChunk() {
   const uint32_t now = millis();
   g.lastActivityMs = now;
   sysinfo::watchdogFeed();
+  // The body arrives before the request handler runs, so the permission is checked here already.
+  if (up.status == UPLOAD_FILE_START) {
+    g.uploadAllowed = !live() && (!inUsersNetwork() || (g.server->hasHeader(kPostHeader) && passwordOk()));
+  }
+  if (!g.uploadAllowed) return;
   switch (up.status) {
     case UPLOAD_FILE_START:
       delete g.upload;
@@ -511,6 +674,7 @@ void handleOtaChunk() {
 
 // Called after the upload: answers and, on success, restarts into the new firmware.
 void handleOtaDone() {
+  if (!authorize() || refusedWhileLive()) return;
   auto buf = beginRequest();
   if (outOfMemory(buf)) return;
   if (g.upload == nullptr) {
@@ -546,6 +710,10 @@ void handleNotFound() {
     sendResult(false, "unknown API endpoint");
     return;
   }
+  if (inUsersNetwork()) {
+    g.server->send(404, "text/plain", "not found");
+    return;
+  }
   g.server->sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
   g.server->send(302, "text/plain", "");
 }
@@ -562,11 +730,22 @@ void serviceApSsid(char* out, size_t cap, const char* serial) {
   snprintf(out, cap, "senseBox-%02X%02X%02X", mac[3], mac[4], mac[5]);
 }
 
-bool ServiceMode::begin(const Options& options) {
-  g.options = options;
-  g.running = updater::bootInfo();
-  serviceApSsid(g.ssid, sizeof(g.ssid), options.deviceSerial);
+namespace {
 
+// Looks for networks before the access point starts (a scan while it runs would disturb
+// connected devices), so the page can offer a list.
+void scanNetworks() {
+  if (!WiFi.mode(WIFI_STA)) return;
+  const int found = WiFi.scanNetworks();
+  g.networks = new (std::nothrow) wifinames::NetworkList();
+  for (int i = 0; g.networks != nullptr && i < found; ++i) {
+    g.networks->add(WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+  }
+  WiFi.scanDelete();
+  LOGI(kTag, "%d WiFi network(s) found", found < 0 ? 0 : found);
+}
+
+bool startAccessPoint() {
   char password[servicepw::kMaxLen + 1];
   bool isDefault = false;
   if (!servicepw::get(password, sizeof(password), isDefault)) {
@@ -575,6 +754,7 @@ bool ServiceMode::begin(const Options& options) {
   }
 
   WiFi.persistent(false);  // never write WiFi settings to flash
+  if (g.options.scanNetworks) scanNetworks();
   if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(g.ssid, password, 1, 0, kMaxClients)) {
     LOGE(kTag, "could not start the access point");
     return false;
@@ -586,34 +766,65 @@ bool ServiceMode::begin(const Options& options) {
 
   g.dns = new NetworkUDP();
   if (!g.dns->begin(53)) LOGW(kTag, "captive DNS could not start; open http://%s/ manually", WiFi.softAPIP().toString().c_str());
+  return true;
+}
+
+}  // namespace
+
+bool ServiceMode::begin(const Options& options) {
+  g.options = options;
+  g.running = updater::bootInfo();
+  serviceApSsid(g.ssid, sizeof(g.ssid), options.deviceSerial);
+  if (inUsersNetwork()) {
+    if (options.wifi == nullptr || !options.wifi->started()) return false;
+  } else if (!startAccessPoint()) {
+    return false;
+  }
 
   g.server = new WebServer(80);
   g.server->on("/", HTTP_GET, handleIndex);
   g.server->on("/api/status", HTTP_GET, handleStatus);
-  g.server->on("/api/log", HTTP_GET, handleLog);
-  g.server->on("/api/config", HTTP_GET, handleGetConfig);
-  g.server->on("/api/config", HTTP_POST, handlePostConfig);
-  g.server->on("/api/config/field", HTTP_POST, handlePostField);
-  g.server->on("/api/appkey", HTTP_POST, handlePostAppKey);
-  g.server->on("/api/service-password", HTTP_POST, handlePostServicePassword);
-  g.server->on("/api/reboot", HTTP_POST, handleReboot);
+  route("/api/log", HTTP_GET, handleLog);
+  route("/api/config", HTTP_GET, handleGetConfig);
+  route("/api/config", HTTP_POST, handlePostConfig);
+  route("/api/config/field", HTTP_POST, handlePostField);
+  route("/api/appkey", HTTP_POST, handlePostAppKey);
+  route("/api/service-password", HTTP_POST, handlePostServicePassword);
+  route("/api/wifi", HTTP_GET, handleGetWifi);
+  route("/api/wifi", HTTP_POST, handlePostWifi);
+  route("/api/wifi/forget", HTTP_POST, handleForgetWifi);
+  route("/api/maintenance", HTTP_POST, handleMaintenance);
+  route("/api/reboot", HTTP_POST, handleReboot);
   g.server->on("/api/ota", HTTP_POST, handleOtaDone, handleOtaChunk);
-  g.server->on("/api/sdlogs", HTTP_GET, [] { handleSdList(kLogFiles); });
-  g.server->on("/api/sdlogs/file", HTTP_GET, [] { handleSdFile(kLogFiles); });
-  g.server->on("/api/sddata", HTTP_GET, [] { handleSdList(kDataFiles); });
-  g.server->on("/api/sddata/file", HTTP_GET, [] { handleSdFile(kDataFiles); });
+  route("/api/sdlogs", HTTP_GET, [] { handleSdList(kLogFiles); });
+  route("/api/sdlogs/file", HTTP_GET, [] { handleSdFile(kLogFiles); });
+  route("/api/sddata", HTTP_GET, [] { handleSdList(kDataFiles); });
+  route("/api/sddata/file", HTTP_GET, [] { handleSdFile(kDataFiles); });
   g.server->onNotFound(handleNotFound);
+  static const char* kHeaders[] = {kPostHeader};
+  g.server->collectHeaders(kHeaders, 1);
   g.server->begin();
 
   g.lastActivityMs = millis();
   g.noClientExit.begin(g.lastActivityMs, static_cast<uint32_t>(options.idleExitSec) * 1000u,
                        static_cast<uint32_t>(options.startupWindowSec) * 1000u);
+  if (live()) {
+    LOGI(kTag, "web page started");
+    return true;
+  }
   if (options.startupWindowSec > 0) {
     LOGI(kTag, "started at power-on: normal mode follows in %u s unless a device connects", options.startupWindowSec);
   }
-  LOGI(kTag, "access point \"%s\" up at %s, closes after %u min without activity", g.ssid,
-       WiFi.softAPIP().toString().c_str(), g.options.apTimeoutMin);
-  if (options.idleExitSec > 0) {
+  if (options.setup) {
+    LOGI(kTag, "access point \"%s\" up at %s, stays open until WiFi or LoRaWAN is set up", g.ssid,
+         WiFi.softAPIP().toString().c_str());
+  } else if (inUsersNetwork()) {
+    LOGI(kTag, "maintenance mode, ends after %u min without activity", g.options.apTimeoutMin);
+  } else {
+    LOGI(kTag, "access point \"%s\" up at %s, closes after %u min without activity", g.ssid,
+         WiFi.softAPIP().toString().c_str(), g.options.apTimeoutMin);
+  }
+  if (options.idleExitSec > 0 && !options.setup && !inUsersNetwork()) {
     LOGI(kTag, "also closes %u s after the last device left", options.idleExitSec);
   }
   const uint32_t freeHeap = sysinfo::freeHeap();
@@ -651,16 +862,19 @@ void ServiceMode::loop(uint32_t nowMs) {
   g.server->handleClient();
   g.response = nullptr;  // only valid during a request
   nowMs = millis();  // handlers update lastActivityMs with the current time
+  if (g.rebootPending && static_cast<int32_t>(nowMs - g.rebootAtMs) >= 0) {
+    if (g.toMaintenance) g.options.enterMaintenance();
+    restartNow();
+  }
+  if (live()) return;
+
   // A device joining the AP counts as activity; staying connected does not.
   const uint8_t n = clients();
   if (n > g.lastClients) g.lastActivityMs = nowMs;
   g.lastClients = n;
-  const bool nobodyLeft = g.noClientExit.update(n, nowMs);
+  if (g.options.setup) return;  // stays open until the box is set up
+  const bool nobodyLeft = !inUsersNetwork() && g.noClientExit.update(n, nowMs);
 
-  if (g.rebootPending && static_cast<int32_t>(nowMs - g.rebootAtMs) >= 0) {
-    Serial.flush();
-    ESP.restart();
-  }
   if (secondsLeft(nowMs) == 0 || nobodyLeft) {
     if (nobodyLeft && !g.noClientExit.clientSeen()) {
       LOGI(kTag, "no device connected within %u s after power-on, starting normal mode", g.options.startupWindowSec);
@@ -669,9 +883,7 @@ void ServiceMode::loop(uint32_t nowMs) {
     } else {
       LOGI(kTag, "no activity for %u min, restarting into normal mode", g.options.apTimeoutMin);
     }
-    Serial.flush();
-    delay(100);
-    ESP.restart();
+    restartNow();
   }
 }
 
@@ -679,7 +891,7 @@ void ServiceMode::markActivity() { g.lastActivityMs = millis(); }
 
 const char* ServiceMode::ssid() const { return g.ssid; }
 
-uint8_t ServiceMode::clients() const { return g.server != nullptr ? WiFi.softAPgetStationNum() : 0; }
+uint8_t ServiceMode::clients() const { return g.server != nullptr && !inUsersNetwork() ? WiFi.softAPgetStationNum() : 0; }
 
 uint32_t ServiceMode::secondsLeft(uint32_t nowMs) const {
   const uint32_t timeoutMs = static_cast<uint32_t>(g.options.apTimeoutMin) * 60000u;

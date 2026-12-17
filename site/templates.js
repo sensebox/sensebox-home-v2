@@ -41,6 +41,6 @@ const TEMPLATES = [
     id: "hdc1080",
     source: "config/examples/hdc1080.json",
     label: "HDC1080 only, no upload (SD card)",
-    config: {"schemaVersion":1,"station":{"name":""},"sensors":[{"slot":0,"type":"hdc1080","intervalSec":60}]},
+    config: {"schemaVersion":1,"station":{"name":""},"sensors":[{"slot":0,"type":"hdc1080","intervalSec":60}],"wifi":{"enabled":false}},
   },
 ];
