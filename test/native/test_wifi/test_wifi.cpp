@@ -185,6 +185,21 @@ void test_local_host_header() {
   TEST_ASSERT_FALSE(isLocalHost(nullptr, "wetter"));
 }
 
+void test_local_address() {
+  using wifinames::isLocalAddress;
+  TEST_ASSERT_TRUE(isLocalAddress("sensebox.local"));
+  TEST_ASSERT_TRUE(isLocalAddress("SenseBox-A1.LOCAL.:80"));
+  TEST_ASSERT_TRUE(isLocalAddress("192.168.2.180"));
+  TEST_ASSERT_TRUE(isLocalAddress("192.168.2.180:80"));
+  TEST_ASSERT_FALSE(isLocalAddress("evil.example"));
+  TEST_ASSERT_FALSE(isLocalAddress("sensebox.local.evil.example"));
+  TEST_ASSERT_FALSE(isLocalAddress("192.168.2.180.evil.example"));
+  TEST_ASSERT_FALSE(isLocalAddress("999.1.1.1"));
+  TEST_ASSERT_FALSE(isLocalAddress(".local"));
+  TEST_ASSERT_FALSE(isLocalAddress(""));
+  TEST_ASSERT_FALSE(isLocalAddress(nullptr));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_box_without_setup_opens_the_access_point);
@@ -196,6 +211,7 @@ int main() {
   RUN_TEST(test_startup_failure_is_reported_once);
   RUN_TEST(test_outage_backs_off_and_never_reports_startup_failure);
   RUN_TEST(test_timer_wrap);
+  RUN_TEST(test_local_address);
   RUN_TEST(test_credentials);
   RUN_TEST(test_unique_hostname);
   RUN_TEST(test_local_host_header);

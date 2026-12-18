@@ -28,6 +28,11 @@ class Aggregator {
   // new window. `timestamp`/`timestampQuality` describe the window end. Returns the number emitted.
   size_t flush(uint32_t timestamp, uint16_t timestampQuality, MeasurementSink& sink);
 
+  // Emits the same values without ending the window.
+  size_t peek(uint32_t timestamp, uint16_t timestampQuality, MeasurementSink& sink) const;
+  // True if the window has a valid sample of this sensor.
+  bool hasData(uint8_t slot) const;
+
   // Samples that didn't fit because all series slots were in use (should stay 0).
   uint32_t droppedSamples() const { return dropped_; }
 
@@ -44,7 +49,7 @@ class Aggregator {
     uint16_t qualityOr = 0;  // flags of the included samples
   };
 
-  Series* find(uint8_t slot, Phenomenon p, ValueKind kind);
+  const Series* find(uint8_t slot, Phenomenon p, ValueKind kind) const;
   Series* findOrCreate(uint8_t slot, Phenomenon p, ValueKind kind, Unit unit);
 
   Series series_[kMaxSeries];

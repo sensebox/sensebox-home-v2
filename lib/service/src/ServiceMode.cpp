@@ -139,14 +139,18 @@ bool passwordOk() {
   return ok;
 }
 
-// In the box's own access point the WPA2 password is the protection. In the user's network
-// everything but the page itself and the status needs the service password.
+// Keeps other web sites from making the user's browser change something.
+bool postHeaderOk() {
+  if (g.server->method() != HTTP_POST || g.server->hasHeader(kPostHeader)) return true;
+  sendSmallError("request header X-SenseBox missing", 403);
+  return false;
+}
+
+// In the box's own access point the WPA2 password is the protection. In the user's network WiFi
+// credentials, logs, files, firmware and the service password itself need the service password.
 bool authorize() {
   if (!inUsersNetwork()) return true;
-  if (g.server->method() == HTTP_POST && !g.server->hasHeader(kPostHeader)) {
-    sendSmallError("request header X-SenseBox missing", 403);
-    return false;
-  }
+  if (!postHeaderOk()) return false;
   if (passwordOk()) return true;
   g.server->requestAuthentication(DIGEST_AUTH, kRealm);
   return false;
@@ -156,6 +160,15 @@ bool authorize() {
 void route(const char* uri, HTTPMethod method, void (*handler)()) {
   g.server->on(uri, method, [handler] {
     if (authorize() && enoughHeap()) handler();
+  });
+}
+
+// Settings and openSenseMap: open to everybody in the user's network (decision 2026-12-17), but only
+// under a local address; under any other name a foreign web site could be behind the request.
+void routeLocal(const char* uri, HTTPMethod method, void (*handler)()) {
+  g.server->on(uri, method, [handler] {
+    const bool local = inUsersNetwork() && wifinames::isLocalAddress(g.server->hostHeader().c_str());
+    if ((local ? postHeaderOk() : authorize()) && enoughHeap()) handler();
   });
 }
 
@@ -978,19 +991,19 @@ bool ServiceMode::begin(const Options& options) {
   g.server->on("/api/status", HTTP_GET, handleStatus);
   g.server->on("/api/values", HTTP_GET, handleValues);
   route("/api/log", HTTP_GET, handleLog);
-  route("/api/config", HTTP_GET, handleGetConfig);
-  route("/api/config", HTTP_POST, handlePostConfig);
-  route("/api/config/field", HTTP_POST, handlePostField);
-  route("/api/appkey", HTTP_POST, handlePostAppKey);
+  routeLocal("/api/config", HTTP_GET, handleGetConfig);
+  routeLocal("/api/config", HTTP_POST, handlePostConfig);
+  routeLocal("/api/config/field", HTTP_POST, handlePostField);
+  routeLocal("/api/appkey", HTTP_POST, handlePostAppKey);
   route("/api/service-password", HTTP_POST, handlePostServicePassword);
   route("/api/wifi", HTTP_GET, handleGetWifi);
   route("/api/wifi", HTTP_POST, handlePostWifi);
   route("/api/wifi/forget", HTTP_POST, handleForgetWifi);
-  route("/api/osem", HTTP_GET, handleGetOsem);
-  route("/api/osem", HTTP_POST, handlePostOsem);
-  route("/api/osem/forget", HTTP_POST, handleForgetOsem);
+  routeLocal("/api/osem", HTTP_GET, handleGetOsem);
+  routeLocal("/api/osem", HTTP_POST, handlePostOsem);
+  routeLocal("/api/osem/forget", HTTP_POST, handleForgetOsem);
   route("/api/maintenance", HTTP_POST, handleMaintenance);
-  route("/api/reboot", HTTP_POST, handleReboot);
+  routeLocal("/api/reboot", HTTP_POST, handleReboot);
   g.server->on("/api/ota", HTTP_POST, handleOtaDone, handleOtaChunk);
   route("/api/sdlogs", HTTP_GET, [] { handleSdList(kLogFiles); });
   route("/api/sdlogs/file", HTTP_GET, [] { handleSdFile(kLogFiles); });

@@ -132,7 +132,7 @@ the line <code># time synced: …</code> in the file converts them. The box read
 <label for="joinEui">LoRaWAN JoinEUI / AppEUI</label><div class="row"><input id="joinEui" maxlength="23"><button data-field="uplinks.joinEui">Save</button></div>
 <label for="appKey">LoRaWAN AppKey (32 hex digits; currently <span id="appKeyState">-</span>)</label><div class="row"><input id="appKey" maxlength="32" autocomplete="off"><button id="saveAppKey">Save</button></div>
 <label for="startupWin">Service mode after power-on, in seconds (stays open if a device connects in that time; 0 = off, measure right away)</label><div class="row"><input id="startupWin" type="number" min="0" max="3600" step="1"><button id="saveStartupWin">Save</button></div>
-<label for="svcPw">Service password, for the box's own WiFi and for changes on this page (user <code>admin</code>; 8–63 characters; currently <span id="pwState">-</span>)</label><div class="row"><input id="svcPw" type="password" maxlength="63" autocomplete="new-password"><button id="saveSvcPw">Save</button></div>
+<label for="svcPw">Service password, for the box's own WiFi, and on this page for WiFi, logs, maintenance mode and changing this password (user <code>admin</code>; 8–63 characters; currently <span id="pwState">-</span>)</label><div class="row"><input id="svcPw" type="password" maxlength="63" autocomplete="new-password"><button id="saveSvcPw">Save</button></div>
 <div class="msg" id="settingsMsg"></div></div>
 
 <div class="part"><h3>Configuration (JSON)</h3><textarea id="cfg" spellcheck="false"></textarea>
@@ -328,14 +328,14 @@ async function saveOsem(){const msg=$('osemMsg');let r;osemShow('');$('osemState
  msg.className='msg';msg.textContent='Saving on the station…';
  try{r=await api('/api/osem',osemCreated);}catch(x){r={ok:false,error:'no answer from the station'};}
  if(!r.ok){show(msg,{ok:false,error:r.error+'. Keep this page open and save again, otherwise the new box stays without data'});osemShow('osemRetry');return;}
- osemCreated=null;msg.className='msg ok';await restart(msg,'Saved. The station restarts and uploads its values from now on; the first ones arrive after one interval.');}
+ osemCreated=null;msg.className='msg ok';await restart(msg,'Saved. The station restarts and uploads its values from now on; the first ones arrive in 1 to 2 minutes.');}
 $('osemRetry').onclick=saveOsem;
 $('osemForget').onclick=()=>ask($('osemMsg'),'Stop uploading? The box and its data stay on the openSenseMap; delete them in your account if you want. To connect again, a new box is created.','Yes, disconnect',async()=>{
  const r=await api('/api/osem/forget',{});if(!r.ok){show($('osemMsg'),r);return;}await restart($('osemMsg'),'Disconnected. The station restarts.');});
 let uploading=false;  // the box serves one connection at a time: no polling during an upload
 $('dlBefore').onclick=()=>{const name=($('title').textContent||'sensebox').replace(/[^\w.-]+/g,'_');
  saveText(name+(live?'-log.txt':'-log-before-service-mode.txt'),'# '+$('title').textContent+(live?', log of '+new Date().toLocaleString():', log saved before service mode ('+$('savedWhen').textContent+')')+'\n'+fmtLog(logBefore)+'\n');};
-// In the user's WiFi only the status is open to everybody; the rest asks for the password, so it
+// In the user's WiFi the WiFi card and the logs ask for the password, and every request costs RAM, so a card
 // is loaded when its card is opened.
 const loaders={wifiCard:loadWifi,osemCard:loadOsem,settingsCard:loadConfig,logCard:loadLog};
 loadStatus().then(()=>{if(live)$('statusCard').open=true;

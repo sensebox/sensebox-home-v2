@@ -20,6 +20,9 @@ void uniqueHostname(const char* apSsid, char* out, size_t cap);
 
 // True if the HTTP Host header ("wetter.local", "Wetter.local:80") means <name>.local.
 bool isLocalHost(const char* hostHeader, const char* name);
+// True if the Host header is an IPv4 address or any name ending in ".local". A foreign web site whose
+// DNS name points to the box (DNS rebinding) is neither.
+bool isLocalAddress(const char* hostHeader);
 
 struct Network {
   char ssid[kMaxSsidLen + 1];

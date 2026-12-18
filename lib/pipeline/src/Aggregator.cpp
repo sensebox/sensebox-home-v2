@@ -4,15 +4,15 @@ void Aggregator::setExpectedSamples(uint8_t slot, uint16_t expected) {
   if (slot < config::kMaxSensors) expected_[slot] = expected;
 }
 
-Aggregator::Series* Aggregator::find(uint8_t slot, Phenomenon p, ValueKind kind) {
-  for (auto& s : series_) {
+const Aggregator::Series* Aggregator::find(uint8_t slot, Phenomenon p, ValueKind kind) const {
+  for (const auto& s : series_) {
     if (s.used && s.slot == slot && s.phenomenon == p && s.kind == kind) return &s;
   }
   return nullptr;
 }
 
 Aggregator::Series* Aggregator::findOrCreate(uint8_t slot, Phenomenon p, ValueKind kind, Unit unit) {
-  if (Series* s = find(slot, p, kind)) return s;
+  if (const Series* s = find(slot, p, kind)) return const_cast<Series*>(s);
   for (auto& s : series_) {
     if (!s.used) {
       s = Series{};
@@ -43,9 +43,16 @@ void Aggregator::add(const Measurement& m) {
   s->qualityOr |= m.quality;
 }
 
-size_t Aggregator::flush(uint32_t timestamp, uint16_t timestampQuality, MeasurementSink& sink) {
+bool Aggregator::hasData(uint8_t slot) const {
+  for (const auto& s : series_) {
+    if (s.used && s.slot == slot && s.count > 0) return true;
+  }
+  return false;
+}
+
+size_t Aggregator::peek(uint32_t timestamp, uint16_t timestampQuality, MeasurementSink& sink) const {
   size_t emitted = 0;
-  for (auto& s : series_) {
+  for (const auto& s : series_) {
     if (!s.used || s.count == 0) continue;
     // Prefer the corrected series of the same slot/phenomenon if it has data.
     if (s.kind == ValueKind::Raw) {
@@ -68,6 +75,11 @@ size_t Aggregator::flush(uint32_t timestamp, uint16_t timestampQuality, Measurem
     sink.onMeasurement(m);
     ++emitted;
   }
+  return emitted;
+}
+
+size_t Aggregator::flush(uint32_t timestamp, uint16_t timestampQuality, MeasurementSink& sink) {
+  const size_t emitted = peek(timestamp, timestampQuality, sink);
   for (auto& s : series_) s = Series{};
   return emitted;
 }

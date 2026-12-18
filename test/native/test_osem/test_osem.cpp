@@ -96,6 +96,14 @@ struct Rig {
       g_up += 1000;
     }
   }
+  // Starts and gets the upload right after the start out of the way (takes 2 s).
+  void begin() {
+    up.begin(now());
+    run(2);
+    TEST_ASSERT_EQUAL(1, up.stats().sent);
+    net.starts = net.stops = 0;
+    net.request.clear();
+  }
   ComponentHealth status() {
     ComponentHealth h{};
     health.get(health.add("uplink:osem"), h);
@@ -205,22 +213,22 @@ void test_uploads_window_mean_on_utc_grid() {
   CountSink sd;
   rig.clock.setUtc(kUtc0, 0, TimeSource::Ntp);
   rig.up.setAggregateSink(&sd);
-  rig.up.begin(0);
-  rig.run(600);
+  rig.begin();
+  rig.run(598);
   TEST_ASSERT_EQUAL(0, rig.net.starts);
   rig.run(40);
   TEST_ASSERT_EQUAL(1, rig.net.starts);
-  TEST_ASSERT_EQUAL(1, rig.up.stats().sent);
+  TEST_ASSERT_EQUAL(2, rig.up.stats().sent);
   TEST_ASSERT_EQUAL(2, sd.count);
   TEST_ASSERT_TRUE(rig.net.request.find(std::string(kTemp) + ",21.50,2025-10-10T12:10:00.000Z\n") != std::string::npos);
   TEST_ASSERT_TRUE(rig.status().status == ComponentStatus::Ok);
   rig.run(600);
-  TEST_ASSERT_EQUAL(2, rig.up.stats().sent);
+  TEST_ASSERT_EQUAL(3, rig.up.stats().sent);
 }
 
 void test_unsynced_window_has_no_timestamp_until_the_time_is_known() {
   Rig rig;
-  rig.up.begin(0);
+  rig.begin();
   rig.net.isReady = false;
   rig.run(601 + 40);
   TEST_ASSERT_EQUAL(0, rig.net.starts);
@@ -232,7 +240,7 @@ void test_unsynced_window_has_no_timestamp_until_the_time_is_known() {
 
   g_up = 0;
   Rig unsynced;
-  unsynced.up.begin(0);
+  unsynced.begin();
   unsynced.run(601 + 40);
   TEST_ASSERT_EQUAL(1, unsynced.net.starts);
   TEST_ASSERT_TRUE(unsynced.net.request.find(std::string(kTemp) + ",21.50\n") != std::string::npos);
@@ -241,14 +249,14 @@ void test_unsynced_window_has_no_timestamp_until_the_time_is_known() {
 void test_failed_upload_is_retried_with_the_same_time() {
   Rig rig;
   rig.clock.setUtc(kUtc0, 0, TimeSource::Ntp);
-  rig.up.begin(0);
+  rig.begin();
   rig.net.state = OsemTransport::State::Failed;
   rig.run(640);
   TEST_ASSERT_TRUE(rig.status().status == ComponentStatus::Degraded);
   TEST_ASSERT_EQUAL_STRING("timeout", rig.status().lastError);
   rig.net.state = OsemTransport::State::Done;
   rig.run(120);
-  TEST_ASSERT_EQUAL(1, rig.up.stats().sent);
+  TEST_ASSERT_EQUAL(2, rig.up.stats().sent);
   TEST_ASSERT_EQUAL(0, rig.up.stats().dropped);
   TEST_ASSERT_TRUE(rig.net.request.find("T12:10:00.000Z") != std::string::npos);
 }
@@ -256,21 +264,21 @@ void test_failed_upload_is_retried_with_the_same_time() {
 void test_window_is_dropped_when_the_next_one_ends() {
   Rig rig;
   rig.clock.setUtc(kUtc0, 0, TimeSource::Ntp);
-  rig.up.begin(0);
+  rig.begin();
   rig.net.state = OsemTransport::State::Busy;  // hangs
   rig.run(1200 + 10);
   TEST_ASSERT_EQUAL(1, rig.up.stats().dropped);
   TEST_ASSERT_EQUAL(1, rig.net.stops);
   rig.net.state = OsemTransport::State::Done;
   rig.run(60);
-  TEST_ASSERT_EQUAL(1, rig.up.stats().sent);
+  TEST_ASSERT_EQUAL(2, rig.up.stats().sent);
   TEST_ASSERT_TRUE(rig.net.request.find("T12:20:00.000Z") != std::string::npos);
 }
 
 void test_rejected_upload_is_not_repeated() {
   Rig rig;
   rig.clock.setUtc(kUtc0, 0, TimeSource::Ntp);
-  rig.up.begin(0);
+  rig.begin();
   rig.net.answer = "HTTP/1.1 401 Unauthorized\r\n\r\n{\"message\":\"Device access token not valid!\"}";
   rig.run(1100);
   TEST_ASSERT_EQUAL(1, rig.net.starts);
@@ -290,6 +298,52 @@ void test_values_without_registered_sensor() {
   TEST_ASSERT_TRUE(rig.status().status == ComponentStatus::Error);
 }
 
+void test_first_upload_right_after_the_start() {
+  addSensor(1, "air");
+  g_reg.add(1, Phenomenon::RainAmount, "rain-amount-1");
+  g_reg.add(1, Phenomenon::RainIntensity, "rain-intensity-1");
+  Rig rig;
+  CountSink sd;
+  rig.clock.setUtc(kUtc0, 0, TimeSource::Ntp);
+  rig.up.setAggregateSink(&sd);
+  rig.up.begin(0);
+  rig.run(30);
+  TEST_ASSERT_EQUAL(0, rig.net.starts);  // sensor 1 hasn't delivered yet
+  rig.up.onMeasurement(value(1, Phenomenon::RainAmount, 0.5f));
+  rig.up.onMeasurement(value(1, Phenomenon::RainIntensity, 2.0f));
+  rig.run(3);
+  TEST_ASSERT_EQUAL(1, rig.net.starts);
+  TEST_ASSERT_TRUE(rig.net.request.find(std::string(kTemp) + ",21.50,2025-10-10T12:00:30.000Z") != std::string::npos);
+  TEST_ASSERT_TRUE(rig.net.request.find("rain-intensity-1,2.00") != std::string::npos);
+  TEST_ASSERT_TRUE(rig.net.request.find("rain-amount-1") == std::string::npos);  // would count twice
+  TEST_ASSERT_EQUAL(0, sd.count);
+  rig.run(620);
+  TEST_ASSERT_EQUAL(2, rig.net.starts);
+  TEST_ASSERT_TRUE(rig.net.request.find("rain-amount-1,0.50,2025-10-10T12:10:00") != std::string::npos);
+  TEST_ASSERT_EQUAL(4, sd.count);
+}
+
+void test_first_upload_does_not_wait_forever_for_a_sensor() {
+  addSensor(1, "air");
+  Rig rig;
+  rig.up.begin(0);
+  rig.run(119);
+  TEST_ASSERT_EQUAL(0, rig.net.starts);
+  rig.run(5);
+  TEST_ASSERT_EQUAL(1, rig.up.stats().sent);
+}
+
+void test_first_upload_waits_for_the_network() {
+  Rig rig;
+  rig.net.isReady = false;
+  rig.up.begin(0);
+  rig.run(60);
+  TEST_ASSERT_EQUAL(0, rig.up.stats().retries);
+  rig.net.isReady = true;
+  rig.run(3);
+  TEST_ASSERT_EQUAL(1, rig.up.stats().sent);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_registration_validation);
@@ -303,5 +357,8 @@ int main() {
   RUN_TEST(test_window_is_dropped_when_the_next_one_ends);
   RUN_TEST(test_rejected_upload_is_not_repeated);
   RUN_TEST(test_values_without_registered_sensor);
+  RUN_TEST(test_first_upload_right_after_the_start);
+  RUN_TEST(test_first_upload_does_not_wait_forever_for_a_sensor);
+  RUN_TEST(test_first_upload_waits_for_the_network);
   return UNITY_END();
 }

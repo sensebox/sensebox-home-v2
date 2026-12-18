@@ -140,7 +140,7 @@ On the serial console: `wifi <name> <password>`, then `reboot`.
 | New router, moved | As "not reachable", or hold BOOT for 3 seconds. |
 | `sensebox.local` already used by another device | Uses `sensebox-<id>.local`. The serial console and the router's device list show the name. Another name can be set on the page. |
 
-**The web page in your WiFi** shows the live status while the box measures. The status is open to everybody in the network. Settings, logs and restarts need the user **`admin`** and the **service password** (default `123sensebox`, please change it). Firmware updates and SD card files need **Maintenance mode**: a button restarts the box into [service mode](#service-mode) within your WiFi, at the same address. Nothing is measured meanwhile.
+**The web page in your WiFi** shows the live status while the box measures. Status, settings, openSenseMap and restart are open to **everybody in your network**, without a password. The WiFi settings, logs, maintenance mode and changing the service password need the user **`admin`** and the **service password** (default `123sensebox`, please change it). Firmware updates and SD card files need **Maintenance mode**: a button restarts the box into [service mode](#service-mode) within your WiFi, at the same address. Nothing is measured meanwhile.
 
 **Weather page:** `http://wetter.local/` shows all measured values as a dashboard (in German, also for phones), refreshed every 10 seconds. It is open to everybody in the network and has no settings. The same page is always at `http://sensebox.local/wetter`; use that if there are several boxes in the network, because only one can have the name `wetter.local`. Values that failed a quality check are marked as implausible, and a sensor without a value yet shows what it is doing (e.g. warming up). For rain it shows the intensity and the sum of the last 24 hours. The box saves this sum regularly, so it survives restarts and power cuts (up to an hour of it can be missing after a power cut, 15 minutes while it rains); rain that falls while the box is off is not counted.
 
@@ -151,11 +151,12 @@ The clock is set over the internet (NTP) after connecting.
 1. Set up the WiFi and the sensors, then open `http://sensebox.local/` and the card **openSenseMap**.
 2. Sign in with your openSenseMap account.
 3. Check name, indoor/outdoor and interval. The location is asked only if the config has none under `deployment`.
-4. Press **Create box and start uploading**. The box is created with the configured sensors, the station stores its IDs and restarts. The first values arrive after one interval.
+4. Press **Create box and start uploading**. The box is created with the configured sensors, the station stores its IDs and restarts. The first values arrive about 1–2 minutes after the restart.
 
 Good to know:
 - **Your password never reaches the station.** The web page in your browser signs in directly at the openSenseMap (HTTPS). The station stores only the box ID, the sensor IDs and the access token of this one box. That is why the form needs a browser with internet access and doesn't work in the station's own access point.
 - **Uploads use plain HTTP**, because encryption doesn't fit into the RAM next to measuring. Somebody who can read the network traffic could see the access token and send false values for this box, but can't get into your account.
+- **After every start** the box uploads its first values once, as soon as every sensor has delivered (at most 2 minutes), and then follows the interval. The rain amount is left out of this first upload, because it is included in the first regular one.
 - Each upload contains the average of every value (rain: the sum) with the time of the window end. A failed upload is repeated until the next window ends; after that the values are only on the SD card. A sensor without valid values is left out.
 - **A sensor added later** is not uploaded; the card lists such values. Disconnect and create a new box to include it.
 - **Storing a complete config** without the `opensensemap` uplink (`config-set <json>` or the JSON editor) stops the uploads, and the card says so. Add `{"type":"opensensemap","intervalSec":600}` to `uplinks` again to continue.
@@ -235,7 +236,7 @@ The web page uses a small REST API, which tools can use too:
 
 The SD card is not in use in service mode. Only during one of the `/api/sdlogs` or `/api/sddata` requests is it mounted, and it is unmounted right after: it needs about 5–9 KB of RAM, which WiFi needs otherwise. With less than 16 KB free the request is refused (`not enough memory`).
 
-In your WiFi, every request except `GET /api/status` and `GET /api/values` needs HTTP digest authentication, and every `POST` the header `X-SenseBox: 1`, e.g. `curl --digest -u admin:<password> -H "X-SenseBox: 1" -F firmware=@firmware.bin http://sensebox.local/api/ota` (in maintenance mode).
+In your WiFi, these requests work without a password: `/api/status`, `/api/values`, `/api/config`, `/api/config/field`, `/api/appkey`, `/api/osem`, `/api/osem/forget` and `/api/reboot`, if the box is addressed by its IP address or a `.local` name. Everything else needs HTTP digest authentication, and every `POST` the header `X-SenseBox: 1`, e.g. `curl --digest -u admin:<password> -H "X-SenseBox: 1" -F firmware=@firmware.bin http://sensebox.local/api/ota` (in maintenance mode).
 
 All answers are JSON; errors come as `{"ok": false, "error": "…"}`.
 

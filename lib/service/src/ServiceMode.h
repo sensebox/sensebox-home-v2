@@ -15,8 +15,10 @@
 //                SD card files and firmware upload block the main loop and need a lot of RAM, so
 //                they are refused here; the page offers a restart into Maintenance for them.
 //
-// In the user's WiFi (Maintenance, Live) only the pages, GET /api/status and GET /api/values are open. Everything
-// else needs HTTP digest authentication (user "admin", the service password), and every POST the
+// In the user's WiFi (Maintenance, Live) the pages, status, values, settings (/api/config*, /api/appkey),
+// /api/osem* and /api/reboot are open to everybody in that network. WiFi credentials, logs, files,
+// maintenance mode, firmware and the service password need HTTP digest authentication (user
+// "admin", the service password), and every POST the
 // header "X-SenseBox: 1", which other web sites can't make a browser send.
 //
 // Service mode runs INSTEAD of normal operation (no sensors, no LoRaWAN): the MCU S2 has no PSRAM

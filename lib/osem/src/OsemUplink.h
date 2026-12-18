@@ -16,6 +16,9 @@
 // The "opensensemap" data target (plan §4.8.2): window means (rain: sums) every `intervalSec`,
 // uploaded over WiFi with the time of the window end.
 //
+// After each start the first values are uploaded once right away, so the user sees that it works.
+// They stay part of the first window; amounts (rain) are left out, or they would count twice.
+//
 // A failed upload is repeated with backoff until the next window ends; then the old window is
 // dropped (it is on the SD card). Missing values are left out, never sent as 0.
 
@@ -25,6 +28,8 @@ class OsemUplink : public MeasurementSink {
   using LoadFn = bool (*)(osem::Registration& out);
 
   static constexpr uint32_t kMaxSendDelayMs = 30000;  // per box, also at most a quarter of the interval
+  // First upload: how long to wait for sensors that don't deliver.
+  static constexpr uint32_t kFirstUploadMaxWaitMs = 120000;
   static constexpr uint32_t kRetryBaseMs = 15000;
   static constexpr uint32_t kRetryMaxMs = 300000;
 
@@ -57,6 +62,8 @@ class OsemUplink : public MeasurementSink {
     MeasurementSink* forward = nullptr;
   };
 
+  bool firstUploadDue(uint32_t nowMs) const;
+  void prepareFirstUpload(uint32_t nowMs);
   void closeWindow(uint32_t nowMs);
   void startUpload(uint32_t nowMs);
   void finishUpload(uint32_t nowMs);
@@ -78,6 +85,8 @@ class OsemUplink : public MeasurementSink {
   uint16_t windowTsQuality_ = 0;
   bool started_ = false;
   bool uploading_ = false;
+  bool firstPending_ = false;  // the upload right after the start is still to come
+  uint32_t beginMs_ = 0;
   uint8_t attempt_ = 0;
   uint32_t sendDelayMs_ = 0;
   uint32_t sendAtMs_ = 0;

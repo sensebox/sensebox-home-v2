@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include <initializer_list>
 
@@ -17,6 +18,20 @@ bool isLocalHost(const char* hostHeader, const char* name) {
   }
   if (*hostHeader == '.') ++hostHeader;  // fully qualified form
   return *hostHeader == '\0' || *hostHeader == ':';
+}
+
+bool isLocalAddress(const char* hostHeader) {
+  if (hostHeader == nullptr) return false;
+  size_t len = strcspn(hostHeader, ":");
+  unsigned a, b, c, d;
+  int used = 0;
+  if (sscanf(hostHeader, "%3u.%3u.%3u.%3u%n", &a, &b, &c, &d, &used) == 4 && static_cast<size_t>(used) == len) {
+    return a < 256 && b < 256 && c < 256 && d < 256;
+  }
+  if (len > 0 && hostHeader[len - 1] == '.') --len;  // fully qualified form
+  constexpr char kSuffix[] = ".local";
+  constexpr size_t kSuffixLen = sizeof(kSuffix) - 1;
+  return len > kSuffixLen && strncasecmp(hostHeader + len - kSuffixLen, kSuffix, kSuffixLen) == 0;
 }
 
 bool validCredentials(const char* ssid, const char* password, char* err, size_t errLen) {

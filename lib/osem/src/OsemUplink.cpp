@@ -36,6 +36,8 @@ void OsemUplink::begin(uint32_t nowMs) {
     sendDelayMs_ = sendDelayFromId(reg->boxId, quarterMs < kMaxSendDelayMs ? quarterMs : kMaxSendDelayMs);
     LOGI(kTag, "uploading to box %s every %lu s", reg->boxId, static_cast<unsigned long>(cfg_.intervalSec));
   }
+  beginMs_ = nowMs;
+  firstPending_ = true;
   started_ = true;
 }
 
@@ -46,6 +48,8 @@ void OsemUplink::tick(uint32_t nowMs) {
   if (schedule_.due(nowMs)) {
     closeWindow(nowMs);
     schedule_.advance(nowMs);
+  } else if (firstPending_ && firstUploadDue(nowMs)) {
+    prepareFirstUpload(nowMs);
   }
   if (uploading_) {
     finishUpload(nowMs);
@@ -54,7 +58,36 @@ void OsemUplink::tick(uint32_t nowMs) {
   }
 }
 
+// Every enabled sensor has delivered, or the wait for the missing ones is over.
+bool OsemUplink::firstUploadDue(uint32_t nowMs) const {
+  if (!transport_.ready()) return false;
+  if (nowMs - beginMs_ >= kFirstUploadMaxWaitMs) return true;
+  for (uint8_t i = 0; i < station_.sensorCount; ++i) {
+    if (station_.sensors[i].enabled && !aggregator_.hasData(station_.sensors[i].slot)) return false;
+  }
+  return true;
+}
+
+void OsemUplink::prepareFirstUpload(uint32_t nowMs) {
+  firstPending_ = false;
+  windowTsQuality_ = 0;
+  windowTs_ = clock_.timestampNow(windowTsQuality_);
+  MeasurementSink* const forward = window_.forward;
+  window_.forward = nullptr;  // not a window mean: doesn't belong on the SD card
+  window_.count = 0;
+  aggregator_.peek(windowTs_, windowTsQuality_, window_);
+  window_.forward = forward;
+  size_t kept = 0;
+  for (size_t i = 0; i < window_.count; ++i) {
+    if (!isAmount(window_.items[i].phenomenon)) window_.items[kept++] = window_.items[i];
+  }
+  window_.count = kept;
+  attempt_ = 0;
+  sendAtMs_ = nowMs;
+}
+
 void OsemUplink::closeWindow(uint32_t nowMs) {
+  firstPending_ = false;
   if (uploading_) {
     transport_.stop();
     uploading_ = false;
