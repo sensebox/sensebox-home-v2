@@ -50,7 +50,8 @@ size_t formatMeasurement(const Measurement& m, char* buf, size_t cap) {
   if (isnan(m.value)) {
     strcpy(value, "nan");
   } else {
-    snprintf(value, sizeof(value), "%.2f", static_cast<double>(m.value));
+    // Battery voltage: 10 mV steps would be too coarse for a discharge curve.
+    snprintf(value, sizeof(value), "%.*f", m.unit == Unit::Volt ? 3 : 2, static_cast<double>(m.value));
   }
   return clampLen(snprintf(buf, cap, "%s,%s,%u,%s,%s,%s,%s,0x%03x\n", time, uptime, m.sensorSlot,
                            phenomenonName(m.phenomenon), valueKindName(m.kind), value, unitSymbol(m.unit), m.quality),
@@ -71,10 +72,15 @@ size_t formatFileHeader(const char* firmware, const char* station, uint32_t boot
                   cap);
 }
 
-size_t formatSyncMarker(uint32_t uptimeS, uint32_t utc, uint32_t bootId, char* buf, size_t cap) {
+size_t formatLocation(double lat, double lon, char* buf, size_t cap) {
+  return clampLen(snprintf(buf, cap, "# location: lat %.6f, lon %.6f\n", lat, lon), cap);
+}
+
+size_t formatSyncMarker(uint32_t uptimeS, uint32_t utc, uint32_t bootId, bool estimated, char* buf, size_t cap) {
   char time[24];
   formatIsoUtc(utc, time, sizeof(time));
-  return clampLen(snprintf(buf, cap, "# time synced: uptime_s %lu of boot %lu = %s\n", static_cast<unsigned long>(uptimeS),
+  return clampLen(snprintf(buf, cap, "# time %s: uptime_s %lu of boot %lu = %s\n",
+                           estimated ? "estimated after power loss" : "synced", static_cast<unsigned long>(uptimeS),
                            static_cast<unsigned long>(bootId), time),
                   cap);
 }
@@ -83,9 +89,41 @@ void filePath(const char* dir, uint32_t bootId, uint16_t part, const char* ext, 
   snprintf(buf, cap, "%s/B%06lu-%04u.%s", dir, static_cast<unsigned long>(bootId % 1000000u), part, ext);
 }
 
-bool parseFileName(const char* name, uint32_t& bootId, uint16_t& part) {
-  // B + 6 digits + '-' + 4 digits + '.' + extension
-  if (name == nullptr || name[0] != 'B' || strlen(name) < 13 || name[7] != '-' || name[12] != '.') return false;
+void dataFilePath(uint32_t bootId, uint16_t part, Phenomenon p, char* buf, size_t cap) {
+  snprintf(buf, cap, "%s/B%06lu-%04u-%s.csv", kDataDir, static_cast<unsigned long>(bootId % 1000000u), part,
+           phenomenonName(p));
+}
+
+Phenomenon linePhenomenon(const char* line, size_t len) {
+  // utc,uptime_s,slot,phenomenon,...
+  const char* const end = line + len;
+  for (int i = 0; i < 3; ++i) {
+    line = static_cast<const char*>(memchr(line, ',', static_cast<size_t>(end - line)));
+    if (line == nullptr) return Phenomenon::Unknown;
+    ++line;
+  }
+  const char* comma = static_cast<const char*>(memchr(line, ',', static_cast<size_t>(end - line)));
+  char name[24] = {};
+  if (comma == nullptr || static_cast<size_t>(comma - line) >= sizeof(name)) return Phenomenon::Unknown;
+  memcpy(name, line, static_cast<size_t>(comma - line));
+  Phenomenon p = Phenomenon::Unknown;
+  phenomenonFromName(name, p);
+  return p;
+}
+
+bool parseFileName(const char* name, uint32_t& bootId, uint16_t& part, Phenomenon* phenomenon) {
+  // B + 6 digits + '-' + 4 digits [+ '-' + phenomenon] + '.' + extension
+  if (name == nullptr || name[0] != 'B' || strlen(name) < 13 || name[7] != '-') return false;
+  Phenomenon ph = Phenomenon::Unknown;
+  if (name[12] == '-') {
+    const char* dot = strchr(name, '.');
+    char text[24] = {};
+    if (dot == nullptr || static_cast<size_t>(dot - name - 13) >= sizeof(text)) return false;
+    memcpy(text, name + 13, static_cast<size_t>(dot - name - 13));
+    if (!phenomenonFromName(text, ph) && strcmp(text, phenomenonName(Phenomenon::Unknown)) != 0) return false;
+  } else if (name[12] != '.') {
+    return false;
+  }
   uint32_t boot = 0;
   for (int i = 1; i <= 6; ++i) {
     if (!isdigit(static_cast<unsigned char>(name[i]))) return false;
@@ -98,6 +136,7 @@ bool parseFileName(const char* name, uint32_t& bootId, uint16_t& part) {
   }
   bootId = boot;
   part = static_cast<uint16_t>(p);
+  if (phenomenon != nullptr) *phenomenon = ph;
   return true;
 }
 

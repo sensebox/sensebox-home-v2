@@ -58,9 +58,7 @@ void captureStatus(const App& app, const LatestValues& latest, uint32_t nowMs, S
     v.timestamp = m.timestamp;
   }
 
-  for (uint8_t i = 0; i < app.config.uplinkCount; ++i) {
-    if (config::isLoRaWan(app.config.uplinks[i].type)) out.lorawan.configured = true;
-  }
+  out.lorawan.configured = app.config.loRaWanActive();
   const LmicTransport::Status ls = app.lora.status(nowMs);
   out.lorawan.appKeySet = persist::hasSecret(persist::secret::kLoRaAppKey);
   out.lorawan.joined = ls.joined;

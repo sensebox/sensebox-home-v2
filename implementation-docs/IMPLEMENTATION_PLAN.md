@@ -30,6 +30,7 @@ The plan sorts the work into an **Olpe MVP** (everything in phases 0–7) and **
 | SD card | **fixed part of the hardware**, always present (decision 2026-10-15; before: optional) | SD is the primary store; a missing or failing card is a hardware fault (health ERROR), measuring and sending continue; no `storage.sd` switch |
 | Temp/humidity sensor | **AM2315C** ([Adafruit 5182](https://www.adafruit.com/product/5182), AHT20 inside), replacing the SHT45 | AHT20 driver in the Olpe release; SHT4x and HDC1080 drivers move to phase 8 (§6, "AM2315C") |
 | Power | **mains** | no deep sleep, continuous SPS30 operation, the system clock runs continuously between syncs |
+| Battery operation | **optional energy saving mode, SD card only** (`power.energySaving`, decision 2026-12-17) | light sleep between measurements (default every 10 min), SPS30 and SD card off in between, no LoRaWAN. Olpe stays on mains with the mode off |
 | Intervals | **measure every 60 s, upload every 10 min** | defaults in the config |
 | Time grid | **measurements and windows on the UTC clock** (decision 2026-10-16) | once synced: measurements every full minute, windows end XX:00, XX:10, …; per-box send delay 0–120 s from the DevEUI against gateway collisions |
 | Olpe frame format | **`lorawan-compact`** (decision 2026-10-16) | port 2, fixed layout: window end (uint32 Unix s) + values in `channels` order, no channel/type bytes, 15 B instead of 23 B Cayenne. Needs the custom TTN formatter `tools/ttn-uplink-formatter.js`, which emits Cayenne-style field names so the OSeM `cayenne-lpp` profile keeps working (with gateway time; accepted for now). `lorawan-cayenne` stays for other stations |
@@ -283,7 +284,7 @@ class IRecordStore {                    // append-only log of Measurement record
 
 | Area | Path | Own cap |
 |---|---|---|
-| Measurements | `/data/B<boot>-<part>.csv` | none; it may use the space the logs leave |
+| Measurements | `/data/B<boot>-<part>-<phenomenon>.csv` (one file per phenomenon, decision 2026-12-17) | none; it may use the space the logs leave |
 | Logs | `/logs/B<boot>-<part>.log` | rotated (full, 1 MB) files: 10 % of the card, max. 100 MB; and max. 1000 files, so a reboot loop with one tiny file per boot keeps its history (oldest deleted first) |
 
 **Implemented janitor (`lib/storage/src/Janitor.h`):**
@@ -405,7 +406,7 @@ Also new compared to home v1: the MCU S2 has a radio **reset** pin (38) and a po
 - **Separate boot mode (decision 2026-10-14):** service mode and normal operation never run at the same time. Entering service mode restarts the box into a boot mode that only starts WiFi, the web server and the console; leaving it restarts into normal operation. Reason: the MCU S2 has no PSRAM, and service mode on top of normal operation ran out of RAM (WPA2 failed at 10 KB free, crashes at 15 KB). With separate modes each gets the whole RAM, and future features in normal operation (many sensors, SD, more uplinks) can't break the repair path. Cost: no measurements while servicing.
 - **Status snapshot:** right before the restart, normal operation writes a snapshot to RTC memory (`StatusSnapshot`, 3.5 KB, survives the software restart, checksummed): overall health, every component, every sensor (state, readings, errors), the latest value per sensor/phenomenon, LoRaWAN (joined, uplinks, RSSI/SNR, airtime budget) and the last 12 log lines. Service mode shows it as "Status before service mode". After a normal start it is invalidated.
 - **Entering:** **BOOT button (GPIO0)** held ≥ 3 s while the firmware runs (normal or safe mode). The LED turns purple; the snapshot is taken and the box restarts **when the button is released**, because restarting while GPIO0 is still held could start the ROM download mode. The request is one-shot (RTC memory), so the following boot is service mode and every later boot is normal.
-  - **At power-on (decision 2026-12-01):** after a power-on or the reset button (`ESP_RST_POWERON`/`ESP_RST_EXT`), and only then, the box first starts service mode for `service.startupWindowSec` (default 90 s, 0 = off, max 3600). If a device joins the AP in that time, service mode stays open and the rules under *Leaving* apply; otherwise it restarts into normal mode. Software restarts (leaving service mode, console `reboot`, OTA update) and crash resets go straight to normal mode, so the restart that ends the window needs no extra flag. Not while an update waits for its self-test. No snapshot exists then (the UI says so). A normal config setting: in the config JSON (console `config-set <json>`, web UI JSON editor), plus a field under Settings in the web UI that saves the whole config.
+  - **At every start (decision 2026-12-01, extended 2026-12-17 from power-on only):** after a power-on, the reset button, flashing or the console `reboot` the box first starts service mode for `service.startupWindowSec` (default 120 s, 0 = off, max 3600). If a device joins the AP in that time, service mode stays open and the rules under *Leaving* apply; otherwise it restarts into normal mode. The restart that leaves service mode goes straight to normal mode (one-shot flag in RTC memory, `BootMode.h`), and so do crash and brownout resets. Not while an update waits for its self-test. No snapshot exists then (the UI says so). A normal config setting: in the config JSON (console `config-set <json>`, web UI JSON editor), plus a field under Settings in the web UI that saves the whole config.
   - ⚠️ GPIO0 is a strapping pin: if it is held **while the board powers up or resets**, the ESP32-S2 enters the ROM download (flashing) mode instead of starting the firmware. The user guide must say "press *after* the box has started". Firmware reads it with the internal pull-up and debounces in software; it must never be driven as an output.
 - **Leaving (decision 2026-10-14, extended 2026-10-16):** any restart: the "Restart into normal mode" button in the web UI, `reboot` on the console, a power cycle, the inactivity timeout, or **no device connected for `service.idleExitSec`** (default 60 s; counted only after the first device joined). The BOOT button does nothing in service mode.
 - **Access point:** `senseBox-<serial>` (or `senseBox-<last 3 MAC bytes>` without device identity), WPA2, max. 2 clients. The password defaults to `123sensebox` (decision 2026-10-14); a different one can be set with the console command `service-password` (stored as a secret in NVS, never shown in the web UI or the log). The default is not written to NVS, so a later firmware can change it for every box without its own password. The AP is **time-limited**: it closes (restart into normal mode) after `service.apTimeoutMin` (default 15) minutes without activity. Activity = a device joining the AP, page loads, user actions in the web UI (save, reload, upload, …) and console input; a phone that just stays connected, the UI's 30 s status poll and the OS's captive-portal probes do not count (decision 2026-10-15: otherwise a phone left on the AP or a forgotten tab kept service mode open forever). A captive DNS (polled in the main loop, no extra task) makes phones open the UI; it is also at `http://192.168.4.1/`. No mDNS (`sensebox.local`): it costs ~6 KB of internal RAM.
@@ -585,7 +586,7 @@ In LMIC this is `LMIC_requestNetworkTime(callback, ctx)` before an uplink. In th
 - If no sync arrives before the RAM buffer is full, the records go to `/data/unsynced/<bootId>.bin` with uptime timestamps. When a sync arrives later in the same boot, they are corrected. If the box reboots first, they stay flagged on the SD card and can be fixed offline: `bootId` and the uptime offsets are stored, and the server knows when the box rejoined.
 - **Uploads don't depend on the time:** the OSeM TTN integration stamps Cayenne values with the *arrival time* of the uplink, so live data on OSeM is correct even before the first sync. The device clock matters for the SD records and the logs.
 
-**Other time sources:** if the service-mode UI is opened, the browser's time is sent along and sets the clock if no LoRaWAN sync has happened yet. This is useful for setting up a box before it has a gateway. Watchdog/software resets keep the system time if the RTC timer survives the reset (⚠️ verify on ESP32-S2; otherwise store the last known time + uptime in `RTC_NOINIT` memory and restore it).
+**Other time sources (decision 2026-12-17):** a button in the service-mode UI sets the clock from the browser's time if no LoRaWAN sync has happened yet. This is useful for setting up a box before it has a gateway. Watchdog/software resets keep the system time (`lib/system/src/SystemTime.h`; ⚠️ verify on hardware). After a power loss, stations without active LoRaWAN continue from the last time saved in NVS (every 10 min). It is late by the length of the outage, so values are flagged `kTimeEstimated` (0x200).
 
 ### 6.2 Catch-up after a LoRaWAN outage: not over LoRa
 
@@ -626,9 +627,9 @@ Cayenne frames carry no timestamp, and the OSeM integration uses the arrival tim
 
 ### SPS30 operation
 - 5 V supply via the adapter board, I2C at 100 kHz.
-- Start the measurement, wait 30 s warm-up (`Q_WARMUP`), then poll `read_data_ready` every second, never block.
+- Start the measurement, wait the warm-up (`warmupSec`, 8–30 s, default 30; `Q_WARMUP`), then poll `read_data_ready` every second, never block.
 - Automatic fan cleaning every 4 days (configurable). Read and log the device status register (fan/laser errors).
-- Optionally (phase 8): a duty-cycled mode (sleep between measurements) to extend lifetime and reduce power, with an adjusted warm-up.
+- Duty-cycled in energy saving mode: measurement stopped and the sensor in its sleep mode between two values (firmware ≥ 2.0; idle mode while an OTA self-test runs, and woken by a shutdown handler before every software restart, so an older firmware finds it awake), warm-up before each one, fan cleaning started by the driver.
 
 ### AM2315C (temperature / humidity)
 [Adafruit 5182](https://www.adafruit.com/product/5182): an **AHT20** chip in a 98 mm encased probe on a 50 cm cable.
@@ -801,7 +802,7 @@ Every phase ends with something running on real hardware. Phases 0–7 make up t
 6. Generic HTTP/MQTT uplink for custom endpoints
 7. LoRaWAN downlink commands, status frame
 8. Metadata model sync with openSenseMap / openSenseLab (SOSA/SSN)
-9. Battery / low-power mode (deep sleep, duty-cycled SPS30), together with the BMS hardware
+9. Battery operation: the energy saving mode exists for SD card only (2026-12-17). Open: LoRaWAN in this mode, BMS hardware. The battery level is logged with a MAX17048 (driver added 2026-12-17)
 10. 30-day soak test as a standing release gate
 11. SHT4x driver (the HDC1080 driver already exists, added 2026-10-13 for bench testing) and `tools/sd_backfill.py` (upload SD data to fill OSeM gaps)
 12. Optional: LoRaWAN session persistence across reboots, or a switch to RadioLib (session persistence built in, SX126x radios)

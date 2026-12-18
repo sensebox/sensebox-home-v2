@@ -107,6 +107,16 @@ uint32_t nextBootId() {
   return id;
 }
 
+uint32_t loadLastUtc() {
+  Ns ns(kSysNs, true);
+  return ns.ok() ? ns->getULong("last_utc", 0) : 0;
+}
+
+void saveLastUtc(uint32_t utc) {
+  Ns ns(kSysNs, false);
+  if (ns.ok()) ns->putULong("last_utc", utc);
+}
+
 bool loadIdentity(DeviceIdentity& out) {
   out = DeviceIdentity{};
   Ns ns(kFactoryNs, true, kFactoryPartition);

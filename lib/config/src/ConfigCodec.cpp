@@ -202,6 +202,7 @@ bool decodeRoot(JsonObjectConst root, StationConfig& cfg, DecodeResult& r) {
     if (!readUInt(storage["lowWatermarkPct"], cfg.storage.lowWatermarkPct, 1, 90, "storage.lowWatermarkPct", r)) return false;
     if (!readUInt(storage["highWatermarkPct"], cfg.storage.highWatermarkPct, 2, 95, "storage.highWatermarkPct", r)) return false;
     if (!readUInt(storage["minRetentionDays"], cfg.storage.minRetentionDays, 0, 3650, "storage.minRetentionDays", r)) return false;
+    if (!readBool(storage["sdOnly"], cfg.storage.sdOnly, "storage.sdOnly", r)) return false;
     if (cfg.storage.lowWatermarkPct >= cfg.storage.highWatermarkPct) {
       return fail(r, "storage: lowWatermarkPct must be below highWatermarkPct");
     }
@@ -214,11 +215,24 @@ bool decodeRoot(JsonObjectConst root, StationConfig& cfg, DecodeResult& r) {
     return false;
   }
 
+  JsonVariantConst power = root["power"];
+  if (!power.isNull() && !power.is<JsonObjectConst>()) return fail(r, "power: must be an object");
+  if (!readBool(power["energySaving"], cfg.power.energySaving, "power.energySaving", r)) return false;
+  if (!readUInt(power["intervalSec"], cfg.power.intervalSec, 120, 86400, "power.intervalSec", r)) return false;
+
   JsonVariantConst deployment = root["deployment"];
   if (!deployment.isNull()) {
     if (!deployment.is<JsonObjectConst>()) return fail(r, "deployment: must be an object");
     if (measureJson(deployment) >= sizeof(cfg.deploymentJson)) return fail(r, "deployment: too large");
     serializeJson(deployment, cfg.deploymentJson, sizeof(cfg.deploymentJson));
+    // Free-form block: an unusable location is ignored, it must not make the box reject its config.
+    JsonVariantConst lat = deployment["lat"];
+    JsonVariantConst lon = deployment["lon"];
+    if (lat.is<double>() && lon.is<double>() && isValidLocation(lat.as<double>(), lon.as<double>())) {
+      cfg.hasLocation = true;
+      cfg.lat = lat.as<double>();
+      cfg.lon = lon.as<double>();
+    }
   }
   return true;
 }
@@ -319,11 +333,16 @@ size_t encode(const StationConfig& cfg, char* buf, size_t cap, bool pretty) {
   storage["lowWatermarkPct"] = cfg.storage.lowWatermarkPct;
   storage["highWatermarkPct"] = cfg.storage.highWatermarkPct;
   storage["minRetentionDays"] = cfg.storage.minRetentionDays;
+  storage["sdOnly"] = cfg.storage.sdOnly;
 
   JsonObject service = doc["service"].to<JsonObject>();
   service["apTimeoutMin"] = cfg.service.apTimeoutMin;
   service["idleExitSec"] = cfg.service.idleExitSec;
   service["startupWindowSec"] = cfg.service.startupWindowSec;
+
+  JsonObject power = doc["power"].to<JsonObject>();
+  power["energySaving"] = cfg.power.energySaving;
+  power["intervalSec"] = cfg.power.intervalSec;
 
   JsonDocument deployment;
   if (deserializeJson(deployment, cfg.deploymentJson) == DeserializationError::Ok) doc["deployment"] = deployment;

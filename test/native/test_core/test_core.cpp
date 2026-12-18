@@ -6,6 +6,7 @@
 #include "Measurement.h"
 #include "RingBuffer.h"
 #include "Scheduling.h"
+#include "SleepPlan.h"
 #include "NoClientExit.h"
 
 namespace {
@@ -122,6 +123,24 @@ void test_clock_rejects_implausible_and_late_browser_time() {
   TEST_ASSERT_EQUAL_UINT32(1760000005u, clock.nowUtc());
 }
 
+void test_clock_restored_time_is_estimated_and_replaced() {
+  Clock clock(fakeUptime);
+  g_fakeUptimeMs = 0;
+  TEST_ASSERT_TRUE(clock.setUtc(1760000000000ull, 0, TimeSource::Restored));
+  TEST_ASSERT_TRUE(clock.isSynced());
+  TEST_ASSERT_TRUE(clock.isEstimated());
+  uint16_t q = 0;
+  TEST_ASSERT_EQUAL_UINT32(1760000000u, clock.timestampNow(q));
+  TEST_ASSERT_EQUAL_UINT16(quality::kTimeEstimated, q);
+
+  TEST_ASSERT_TRUE(clock.setUtc(1760000500000ull, 0, TimeSource::Browser));
+  TEST_ASSERT_FALSE(clock.isEstimated());
+  TEST_ASSERT_FALSE(clock.setUtc(1760000000000ull, 0, TimeSource::Restored));
+  q = 0;
+  TEST_ASSERT_EQUAL_UINT32(1760000500u, clock.timestampNow(q));
+  TEST_ASSERT_EQUAL_UINT16(0, q);
+}
+
 void test_gps_to_unix() {
   // GPS time 0 = 1980-01-06T00:00:00Z, minus 18 leap seconds applied today
   TEST_ASSERT_EQUAL_UINT64((315964800ull - 18ull) * 1000ull, Clock::gpsToUnixMs(0));
@@ -212,6 +231,13 @@ void test_no_client_exit_startup_window() {
   TEST_ASSERT_FALSE(e.update(0, 60u * 60000u));
 }
 
+void test_sleep_duration() {
+  TEST_ASSERT_EQUAL_UINT32(0, sleepplan::durationMs(0));
+  TEST_ASSERT_EQUAL_UINT32(0, sleepplan::durationMs(sleepplan::kMinSleepMs - 1));
+  TEST_ASSERT_EQUAL_UINT32(30000, sleepplan::durationMs(30000));
+  TEST_ASSERT_EQUAL_UINT32(sleepplan::kMaxSleepMs, sleepplan::durationMs(sleepplan::kNothingDue));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_phenomenon_names_roundtrip);
@@ -222,9 +248,11 @@ int main() {
   RUN_TEST(test_clock_unsynced_uses_uptime_and_flags);
   RUN_TEST(test_clock_sync_and_backdate);
   RUN_TEST(test_clock_rejects_implausible_and_late_browser_time);
+  RUN_TEST(test_clock_restored_time_is_estimated_and_replaced);
   RUN_TEST(test_gps_to_unix);
   RUN_TEST(test_logger_ring_levels_and_sinks);
   RUN_TEST(test_no_client_exit_waits_for_first_client);
   RUN_TEST(test_no_client_exit_startup_window);
+  RUN_TEST(test_sleep_duration);
   return UNITY_END();
 }

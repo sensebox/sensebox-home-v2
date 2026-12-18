@@ -94,13 +94,16 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     Serial.println("  config                             print the stored config (JSON, no secrets)");
     Serial.println("  config-set <json>                  store a complete config (one line)");
     Serial.println("  config-set name <name>             station name");
+    Serial.println("  config-set station location <lat, lon>  e.g. 51.0301, 7.8512 (empty = remove)");
+    Serial.println("  config-set storage sdOnly <true|false>  SD card only, LoRaWAN off");
+    Serial.println("  config-set power energySaving <true|false>  measure every 10 min, sleep in between, LoRaWAN off");
     Serial.println("  config-set uplinks devEui <hex>    LoRaWAN DevEUI (16 hex digits, as in TTN)");
     Serial.println("  config-set uplinks joinEui <hex>   LoRaWAN JoinEUI / AppEUI");
     Serial.println("  appkey <32 hex>                    store the LoRaWAN AppKey (MSB first); never printed");
     Serial.println("  service-password <password>        WiFi password of service mode (8-63 characters)");
     Serial.println("  log                                print the end of the log (from the SD card)");
     Serial.println("  service                            restart into service mode (WiFi access point and web page)");
-    Serial.println("  reboot                             restart into normal mode (also leaves safe/service mode)");
+    Serial.println("  reboot                             restart (also leaves safe/service mode)");
     Serial.println("config-set and appkey apply after 'reboot'. Service mode also: hold BOOT for 3 s, then release.");
   } else if (strcmp(line, "status") == 0) {
     printStatus(nowMs);
@@ -129,8 +132,8 @@ void SerialConsole::run(char* line, uint32_t nowMs) {
     }
   } else if (strcmp(line, "reboot") == 0) {
     // A requested reboot is a normal start: it never counts as a crash, ends safe mode, and
-    // (the service-mode request being one-shot) also ends service mode. It never opens the
-    // startup window of service mode (only a power-on does).
+    // (the service-mode request being one-shot) also ends service mode. In normal
+    // mode the next start opens the startup window of service mode (service.startupWindowSec).
     persist::saveUnhealthyBoots(0);
     app_.storage.flushNow(nowMs);  // don't lose the last seconds of log/measurements
     if (app_.selfTest.running()) Serial.println("note: the new firmware hasn't passed its self-test yet, so it is rolled back");
@@ -193,7 +196,7 @@ void SerialConsole::printStatus(uint32_t nowMs) {
     return;
   }
 
-  Serial.printf("time: %s, utc %lu\n", app_.clock.isSynced() ? "synced" : "not synced",
+  Serial.printf("time: %s, utc %lu\n", app_.clock.isEstimated() ? "estimated after power loss" : (app_.clock.isSynced() ? "synced" : "not synced"),
                 static_cast<unsigned long>(app_.clock.nowUtc()));
   Serial.printf("health: %s\n", componentStatusName(app_.health.overall()));
   for (size_t i = 0; i < app_.health.count(); ++i) {
@@ -214,6 +217,11 @@ void SerialConsole::printStatus(uint32_t nowMs) {
     printLatestValues(s.slot);
   }
 
+  if (app_.config.power.energySaving) {
+    Serial.printf("energy saving: one measurement every %lu s, LoRaWAN is switched off; no sleep while USB is connected\n",
+                  static_cast<unsigned long>(app_.config.power.intervalSec));
+  }
+  if (app_.config.storage.sdOnly) Serial.println("SD card only: LoRaWAN is switched off");
   const LmicTransport::Status ls = app_.lora.status(nowMs);
   Serial.printf("lorawan: %s, AppKey %s, join attempts %lu, uplinks %lu, downlinks %lu, SF%u, RSSI %d, SNR %d, budget %ld ms\n",
                 ls.joined ? "joined" : "not joined", persist::hasSecret(persist::secret::kLoRaAppKey) ? "set" : "missing",

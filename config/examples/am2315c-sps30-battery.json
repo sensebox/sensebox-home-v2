@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "station": { "name": "" },
+  "sensors": [
+    { "slot": 0, "type": "am2315c", "intervalSec": 60 },
+    { "slot": 1, "type": "sps30", "intervalSec": 60, "fanCleaningIntervalDays": 4, "warmupSec": 16 },
+    { "slot": 2, "type": "max17048", "intervalSec": 60 }
+  ],
+  "power": { "energySaving": true, "intervalSec": 600 }
+}

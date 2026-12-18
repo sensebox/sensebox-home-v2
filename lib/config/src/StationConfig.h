@@ -104,6 +104,8 @@ struct StorageConfig {
   uint8_t lowWatermarkPct = 10;
   uint8_t highWatermarkPct = 20;
   uint16_t minRetentionDays = 30;
+  // Measure and store only: no uplink is started, its settings stay stored.
+  bool sdOnly = false;
 };
 
 struct ServiceConfig {
@@ -111,10 +113,19 @@ struct ServiceConfig {
   // Service mode ends this many seconds after the last device left the AP (0 = off; then only
   // apTimeoutMin applies).
   uint16_t idleExitSec = 60;
-  // After power-on (or the reset button) the box first starts service mode for this many
+  // After every start (not after leaving service mode or a crash) the box first starts service mode for this many
   // seconds. If a device joins the AP in that time, service mode stays open (the rules above
   // apply); otherwise the box restarts into normal mode. 0 = off: start normal mode directly.
-  uint16_t startupWindowSec = 90;
+  uint16_t startupWindowSec = 120;
+};
+
+// Battery operation: one measurement of all sensors per interval, the box sleeps in between.
+// Measurements go to the SD card only; LoRaWAN stays off, its settings stay stored.
+struct PowerConfig {
+  bool energySaving = false;
+  // Replaces the intervalSec of every sensor while energySaving is on. The minimum leaves room
+  // for the warm-up and fan cleaning of the SPS30.
+  uint32_t intervalSec = 600;
 };
 
 struct StationConfig {
@@ -127,11 +138,23 @@ struct StationConfig {
   uint8_t uplinkCount = 0;
   StorageConfig storage;
   ServiceConfig service;
+  PowerConfig power;
   // Free-form deployment metadata (location, mounting height, shield, ...) as compact JSON.
   char deploymentJson[kDeploymentJsonLen] = "{}";
+  // deployment.lat / deployment.lon (WGS84 degrees), derived from deploymentJson when decoding.
+  bool hasLocation = false;
+  double lat = 0.0;
+  double lon = 0.0;
 
   const SensorConfig* sensorBySlot(uint8_t slot) const;
+  // True if a LoRaWAN uplink is configured and not switched off by storage.sdOnly or
+  // power.energySaving.
+  bool loRaWanActive() const;
 };
+
+inline bool isValidLocation(double lat, double lon) {
+  return lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0;
+}
 
 // An unconfigured station: no sensors, no uplinks.
 void setDefaults(StationConfig& cfg);

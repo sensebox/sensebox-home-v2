@@ -74,13 +74,16 @@ Open the serial monitor at 115200 baud (`pio device monitor`). Commands are one 
 | `config` | Print the **stored** config as JSON. Secrets (the AppKey) are never included. If it differs from the running config, a note says a reboot is pending. |
 | `config-set <json>` | Replace the whole config with a JSON document on one line (see [Configuration](#configuration)). It is validated first; if anything is wrong you get `error: ...` and nothing is stored. |
 | `config-set name <name>` | Set the station name (max. 31 characters, spaces allowed). |
+| `config-set station location <lat, lon>` | Set the station's location, e.g. `51.0301, 7.8512` (decimal points required). Without a value it is removed. |
+| `config-set storage sdOnly <true\|false>` | Switch [SD card only](#sd-card-only) on or off. |
+| `config-set power energySaving <true\|false>` | Switch [energy saving](#energy-saving-battery-operation) on or off. |
 | `config-set uplinks devEui <hex>` | Set the LoRaWAN DevEUI: 16 hex digits, MSB first, exactly as shown in the TTN console. Upper/lower case and separators (`70 B3 D5 …`, `70:B3:…`) are accepted. Needs a `lorawan-cayenne` or `lorawan-compact` uplink in the config. |
 | `config-set uplinks joinEui <hex>` | Set the LoRaWAN JoinEUI (also accepted: `appEui`). Same format as the DevEUI. |
 | `appkey <hex>` | Store the LoRaWAN AppKey: 32 hex digits, MSB first, as in the TTN console. It is stored separately from the config and never printed; `status` only shows `set` or `missing`. |
 | `service-password <password>` | Set the WiFi password of [service mode](#service-mode) (8–63 characters; default `123sensebox`). Stored like the AppKey and never printed by `status` or `config`. |
 | `log` | Print the end of the log (about the last 40 lines) from the current log file on the SD card. The complete log is on the card (see [SD card](#sd-card)). In service mode, or if the card is unavailable, only the newest 16 lines kept in RAM. |
 | `service` | Restart into [service mode](#service-mode), like holding BOOT for 3 s. Not available while a fresh firmware update is being checked. |
-| `reboot` | Restart the box into normal operation. Also ends safe mode and service mode. |
+| `reboot` | Restart the box. Ends safe mode and service mode. From normal operation, the box first opens [service mode](#service-mode) for 2 minutes, then measures. |
 
 Notes:
 - **`config-set` and `appkey` take effect after `reboot`.** Several `config-set` commands before one reboot add up: each edit starts from the stored config.
@@ -129,24 +132,24 @@ The MCU S2 has no PSRAM, and WiFi needs a large part of the RAM. So service mode
 
 Or type `service` on the [serial console](#serial-console).
 
-**At power-on** (or the reset button) the box starts in service mode by itself for 90 seconds (LED blue). Connect to its WiFi in that time and service mode stays open; otherwise the box starts measuring. Other restarts skip this: `reboot` on the serial console, a firmware update, leaving service mode, and restarts after a crash. Change the time under **Settings** on the web page or as `service.startupWindowSec` in the configuration; `0` turns it off.
+**At every start** (power-on, reset button, flashing, `reboot` on the serial console) the box begins in service mode by itself for 2 minutes (LED blue). Connect to its WiFi in that time and service mode stays open; otherwise the box starts measuring. It measures right away after leaving service mode, after a crash or brownout, and while a firmware update is being checked. Change the time under **Settings** on the web page or as `service.startupWindowSec` in the configuration; `0` turns it off.
 
 Press BOOT only *after* the box has started. Held during power-on or reset, it puts the chip into flashing mode instead.
 
 **Connect:**
 1. Join the WiFi network `senseBox-…` (the serial number, or the last 6 digits of the MAC address). The password is **`123sensebox`**, unless a different one was set with `service-password` on the serial console. The serial console also shows the network name and password when service mode starts (`*** service mode: WiFi "…", password "…" ***`).
-2. The web page usually opens by itself; otherwise open `http://192.168.4.1/`.
+2. The web page usually opens by itself; otherwise open `http://sensebox.local/` or `http://192.168.4.1/` (with `http://`; `sensebox.local` needs Android 12 or newer, and only works in the box's own WiFi). To download files, open that address in a normal browser (Safari, Chrome): the window that opens by itself often can't save files.
 
 **The web page** has, from top to bottom:
-- **Service mode:** the time until service mode closes, the **Restart into normal mode** button, and a warning while the default WiFi password is in use.
+- **Service mode:** the time until service mode closes, the box's time with **Set time from this device** (see [Time without LoRaWAN](#time-without-lorawan)), the **Restart into normal mode** button, and a warning while the default WiFi password is in use.
 - **Status** (expandable): the status saved before service mode (overview, sensors, last measured values, LoRaWAN, components). It's marked *saved, not live*.
 - **Logs** (expandable):
   - **Most recent logs:** the last lines logged before service mode, with a **Download** button.
-  - **Log files on the SD card:** list the newest 40 and download them. The card is read only when you press **Show log files**, and the newest file is marked.
-- **Measurements** (expandable): the measurement files (CSV) on the SD card, listed and downloaded the same way (**Show measurement files**).
+  - **Log files on the SD card:** list the newest 40, download or delete them, or delete all of them. The card is read only when you press **Show log files**, and the newest file is marked.
+- **Measurements** (expandable): the measurement files (CSV) on the SD card, listed, downloaded and deleted the same way (**Show measurement files**). There is one file per phenomenon; with the **Phenomenon** filter the list, and **Delete all**, only cover that one.
 - **Settings** (expandable):
-  - station name, DevEUI, JoinEUI and AppKey (the AppKey can only be written, never read)
-  - how long service mode runs after power-on (seconds, `0` = off)
+  - station name, location, SD card only, DevEUI, JoinEUI and AppKey (the AppKey can only be written, never read)
+  - how long service mode runs after every start (seconds, `0` = off)
   - the service WiFi password (write-only)
   - the complete config as JSON, to edit
 - **Firmware update**, see [Firmware update (OTA)](#firmware-update-ota).
@@ -170,15 +173,17 @@ The web page uses a small REST API, which tools can use too:
 | `GET /api/log` | the log lines saved before service mode (`before`) |
 | `GET /api/config` | stored config (no secrets), whether the AppKey is set, whether a restart is pending |
 | `POST /api/config` | store a complete config (JSON body) |
-| `POST /api/config/field` | `{"field": "name" \| "uplinks.devEui" \| "uplinks.joinEui", "value": "…"}` |
+| `POST /api/config/field` | `{"field": "name" \| "uplinks.devEui" \| "uplinks.joinEui" \| "station.location" \| "storage.sdOnly" \| "power.energySaving", "value": "…"}` |
 | `POST /api/appkey` | `{"appKey": "<32 hex digits>"}` |
 | `POST /api/service-password` | `{"password": "..."}` (8–63 characters; write-only, applies after the restart) |
+| `POST /api/time` | `{"utc": <Unix seconds>}`: sets the clock, applies at once |
 | `POST /api/reboot` | restart into normal operation |
 | `POST /api/ota` | firmware update: the `.bin` file as `multipart/form-data`, e.g. `curl -F firmware=@firmware.bin http://192.168.4.1/api/ota` |
 | `GET /api/sdlogs[?before=B000042-0001.log]` | log files on the SD card, newest first, 40 per page (name, size, last write `mtime` in UTC or 0 if unknown), card size and free space; `more` says whether older files are left, the next page is `?before=<oldest name shown>` |
 | `GET /api/sdlogs/file?name=B000042-0001.log` | download one log file |
-| `GET /api/sddata[?before=B000042-0001.csv]` | measurement files (CSV) on the SD card, same answer as `/api/sdlogs` |
-| `GET /api/sddata/file?name=B000042-0001.csv` | download one measurement file |
+| `GET /api/sddata[?before=B000042-0001-pm10.csv]` | measurement files (CSV) on the SD card, same answer as `/api/sdlogs`. `phenomenon=pm10` returns only the files of one phenomenon |
+| `GET /api/sddata/file?name=B000042-0001-pm10.csv` | download one measurement file |
+| `POST /api/sdlogs/delete`, `POST /api/sddata/delete` | `{"name": "B000042-0001.log"}` deletes one file. `{"all": true}` deletes up to 40 files per request and answers `deleted` and `remaining`: repeat until `remaining` is 0. With `"phenomenon": "pm10"` only the files of that phenomenon. |
 
 The SD card is not in use in service mode. Only during one of the `/api/sdlogs` or `/api/sddata` requests is it mounted, and it is unmounted right after: it needs about 5–9 KB of RAM, which WiFi needs otherwise. With less than 16 KB free the request is refused (`not enough memory`).
 
@@ -239,8 +244,9 @@ All sections are optional; missing fields use the defaults below. Unknown fields
         { "slot": 1, "phenomenon": "pm4" }
       ] }
   ],
-  "storage": { "lowWatermarkPct": 10, "highWatermarkPct": 20, "minRetentionDays": 30 },
-  "service": { "apTimeoutMin": 15, "idleExitSec": 60 },
+  "storage": { "lowWatermarkPct": 10, "highWatermarkPct": 20, "minRetentionDays": 30, "sdOnly": false },
+  "service": { "apTimeoutMin": 15, "idleExitSec": 60, "startupWindowSec": 120 },
+  "power": { "energySaving": false, "intervalSec": 600 },
   "deployment": { "lat": 51.03, "lon": 7.85, "heightAboveGround": 2.5 }
 }
 ```
@@ -255,7 +261,8 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | `uplinks` | no | List of data targets (max. 2). Empty = nothing is sent; the box only measures. |
 | `storage` | no | [SD card](#sd-card) settings. |
 | `service` | no | [Service mode](#service-mode) settings. |
-| `deployment` | no | Free JSON object for installation metadata (location, mounting height, shield, …), max. 511 characters. Stored and exported, not interpreted by the firmware. |
+| `power` | no | [Energy saving](#energy-saving-battery-operation) settings. |
+| `deployment` | no | Free JSON object for installation metadata (location, mounting height, shield, …), max. 511 characters. `lat` and `lon` (decimal degrees, WGS84) are the station's location and are written into every measurement file; everything else is stored and exported, not interpreted by the firmware. |
 
 ### `station`
 
@@ -269,7 +276,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | Field | Default | Description |
 |---|---|---|
 | `slot` | **required** | Number of this sensor, `0`–`7`, unique. Uplink channels refer to sensors by slot. |
-| `type` | **required** | Driver: `hdc1080`, `am2315c` or `sps30` (see table below). An unknown type shows up as an `ERROR` sensor in `status`. |
+| `type` | **required** | Driver: `hdc1080`, `am2315c`, `sps30` or `max17048` (see table below). An unknown type shows up as an `ERROR` sensor in `status`. |
 | `enabled` | `true` | `false` keeps the sensor in the config but doesn't start it. |
 | `intervalSec` | `60` | Measurement interval in seconds, `1`–`86400`. Once the clock is synced, measurements run on the UTC clock (60 → every full minute) if the interval divides a day. |
 | `calibration` | none | Per phenomenon: `{ "<phenomenon>": { "gain": 1.0, "offset": 0.0 } }`. Produces an additional *corrected* value `raw × gain + offset`; the raw value is kept. If present, averages and uploads use the corrected value. Max. 4 entries. |
@@ -281,9 +288,10 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 |---|---|---|---|---|
 | `hdc1080` | TI HDC1080 (senseBox temperature/humidity board) | `0x40` | `air_temperature`, `relative_humidity` | none |
 | `am2315c` | Adafruit AM2315C (encased AHT20 probe) | `0x38` | `air_temperature`, `relative_humidity` | none |
-| `sps30` | Sensirion SPS30 particulate matter sensor | `0x69` | `pm1`, `pm2_5`, `pm4`, `pm10` | `fanCleaningIntervalDays` (default `4`): automatic fan cleaning interval |
+| `sps30` | Sensirion SPS30 particulate matter sensor | `0x69` | `pm1`, `pm2_5`, `pm4`, `pm10` | `fanCleaningIntervalDays` (default `4`): automatic fan cleaning interval; `warmupSec` (default `30`, `8`–`30`): warm-up after each start |
+| `max17048` | MAX17048 battery fuel gauge (one LiPo cell) | `0x36` | `battery_voltage`, `battery_soc`, `battery_rate` | none |
 
-All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 30 s to warm up after starting; values from that time are not used.
+All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs `warmupSec` (default 30 s) to warm up after starting; values from that time are not used. Sensirion specifies 8 s above 200 particles/cm³, 16 s above 100 and 30 s below, so a shorter warm-up makes values in clean air less accurate.
 
 **Phenomena** (used in `calibration` and in uplink `channels`):
 
@@ -292,6 +300,9 @@ All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 3
 | `air_temperature` | °C |
 | `relative_humidity` | % |
 | `pm1`, `pm2_5`, `pm4`, `pm10` | µg/m³ |
+| `battery_voltage` | V |
+| `battery_soc` (state of charge) | % |
+| `battery_rate` (positive = charging, negative = discharging) | %/h |
 
 ### `uplinks[]`
 
@@ -381,6 +392,7 @@ The field names (`temperature_1`, `analog_in_3`, …) are chosen to match TTN's 
 | `lowWatermarkPct` | `10` | The card is never filled beyond 100 − this (default: **90 %**). Below this much free space the oldest files are deleted, whatever their age… |
 | `highWatermarkPct` | `20` | …until this much is free again (%). Must be above `lowWatermarkPct`. |
 | `minRetentionDays` | `30` | Measurement files younger than this are not deleted for the cleanup from 90 % down to 80 %. It never lets the card go above 90 %. Applies only to files whose age is known (written after the first time sync). |
+| `sdOnly` | `false` | `true` = measure and store only, LoRaWAN stays off. See [SD card only](#sd-card-only). |
 
 ### `service`
 
@@ -388,6 +400,14 @@ The field names (`temperature_1`, `analog_in_3`, …) are chosen to match TTN's 
 |---|---|---|
 | `apTimeoutMin` | `15` | Service mode ends (restart into normal operation) after this many minutes without page requests and without a connected device, `1`–`240`. |
 | `idleExitSec` | `60` | Service mode ends this many seconds after the last device left the network (counted once a device has joined), `0`–`3600` (`0` = off). |
+| `startupWindowSec` | `120` | Service mode at every start lasts this many seconds unless a device connects, `0`–`3600` (`0` = off). |
+
+### `power`
+
+| Field | Default | Description |
+|---|---|---|
+| `energySaving` | `false` | `true` = sleep between measurements, SD card only. See [Energy saving](#energy-saving-battery-operation). |
+| `intervalSec` | `600` | Measurement interval of **all** sensors while `energySaving` is on, `120`–`86400`. Replaces the `intervalSec` of the sensors. |
 
 ### Quality flags
 
@@ -404,6 +424,7 @@ Every value carries a quality bitmask (`q=0x...` in the log). `0x000` means no r
 | 6 | `0x040` | time not synced: timestamp is seconds since boot, not UTC | no |
 | 7 | `0x080` | average built from fewer samples than expected | no |
 | 8 | `0x100` | value clamped to fit the transmission format | no |
+| 9 | `0x200` | time estimated: continued from the last known time after a power loss, late by the length of the outage | no |
 
 ### Quality checks
 
@@ -423,9 +444,50 @@ Each sensor can override them with parameters named `<prefix>.<field>`. Prefixes
 
 ---
 
+## Energy saving (battery operation)
+
+With `power.energySaving` (web page: **Settings → Energy saving**) the box measures every sensor once per `power.intervalSec` (default: every 10 minutes) and sleeps in between.
+
+In each cycle the box starts the SPS30 `warmupSec` + 1 s (default 31 s) before the measurement, measures, writes to the SD card, and puts the SPS30 to sleep again. The SD card, the LED and the LoRa module are off while it sleeps.
+
+- **The SPS30 uses most of the energy.** Its fan draws ~60 mA while it warms up; a `warmupSec` of e.g. `16` nearly halves that (accuracy: see `warmupSec` under **Sensor types**).
+- **The SPS30 sleeps** (~40 µA) between measurements if its firmware is 2.0 or newer (logged at start), otherwise it stays idle (~330 µA). Not during the 2 minutes in which a fresh firmware update is checked.
+
+- **LoRaWAN is off.** Its settings and the AppKey are kept. The files contain the single measurements only, no 10-min means.
+- **PM values vary more**, because each one is a single reading instead of a 10-min mean.
+- **The LED is off** after the first sleep. Press BOOT briefly to see the status colour.
+- **[Service mode](#service-mode) works as usual:** hold BOOT for 3 s. It also still opens for 2 minutes after every start.
+- **No sleep while a computer is connected over USB**, or the connection would break. Measure the power consumption without a computer. If a sleeping box isn't recognised after plugging it in, press the reset button.
+- **Set the time in service mode.** There is no correction over LoRaWAN, and the clock is less accurate while sleeping, so check it now and then.
+- **SPS30 fan cleaning** is started by the firmware: in the first cycle after a start, then every `fanCleaningIntervalDays`. That cycle starts 12 s earlier.
+
+### Measuring the power consumption
+
+Connect a MAX17048 board between the battery and the box, with its I2C side on the QWIIC bus, and add `{ "slot": 2, "type": "max17048" }` to `sensors`. The box then logs the battery values with every measurement. Example: [am2315c-sps30-battery.json](config/examples/am2315c-sps30-battery.json).
+
+The gauge can't measure current. Calculate the mean current from two `battery_soc` values:
+
+`mean current [mA] = (SOC at start − SOC at end) / 100 × capacity [mAh] / hours`
+
+Use values at least a day apart in energy saving mode (a few hours in normal mode), at the same temperature, and leave out the first hours after charging. `battery_rate` has steps of 0.208 %/h, too coarse for a low consumption.
+
+---
+
 ## SD card
 
 The microSD card is a **fixed part of the hardware** (at least 4 GB). The box keeps its **measurement history** and its **log** on it. It is used in normal operation only, not in service or safe mode.
+
+### SD card only
+
+With `storage.sdOnly` (web page: **Settings → SD card only**) the box only measures and stores: LoRaWAN stays off, but its settings and the AppKey are kept, so it can be switched back on at any time. The files then contain the single measurements only, no 10-min means.
+
+### Time without LoRaWAN
+
+Without LoRaWAN the box gets its time from you: open the web page in [service mode](#service-mode) and press **Set time from this device**. It survives restarts.
+
+The box has no battery-backed clock. It saves the time every 10 minutes and continues from there after a power loss, so the clock is then **late by the length of the outage** (plus up to 10 minutes). Such values are flagged `0x200`, the file says `# time estimated after power loss: …`, and the web page asks to set the time again. With LoRaWAN active, an estimated time is never used.
+
+### Files and formats
 
 A missing or failing card is treated as a hardware fault: health shows an `sd` error and the LED blinks purple. Measuring and sending continue meanwhile, so nothing else stops because of the card.
 
@@ -433,22 +495,27 @@ A missing or failing card is treated as a hardware fault: health shows an `sd` e
 
 | File | Content |
 |---|---|
-| `/data/B000042-0001.csv` | measurements of boot 42 (part 1): every raw value, every corrected value and every 10-min mean |
+| `/data/B000042-0001-pm10.csv` | PM10 measurements of boot 42 (part 1): every raw value, every corrected value and every 10-min mean. One file per phenomenon, created with its first value |
 | `/logs/B000042-0001.log` | log of boot 42, including the lines from before the card was mounted |
 
 A new part starts after 4 MB (measurements) or 1 MB (log). A new boot never continues or overwrites an older file. The boot number is counted in the box's flash and printed in the first line of every file.
 
-**Measurement CSV:**
+Files without a phenomenon in the name (`B000042-0001.csv`) were written by older firmware and contain all phenomena.
+
+**Measurement CSV**, e.g. `B000042-0001-air_temperature.csv`:
 ```
 # senseBox:home v2 firmware 0.1.0-dev, station "Olpe-017", boot 42
+# location: lat 51.030100, lon 7.851200
 utc,uptime_s,slot,phenomenon,kind,value,unit,quality
 ,61,0,air_temperature,raw,23.41,°C,0x040
 # time synced: uptime_s 245 of boot 42 = 2026-10-14T09:30:45Z
 2026-10-14T09:31:01Z,,0,air_temperature,raw,23.40,°C,0x000
-2026-10-14T09:40:00Z,,1,pm2_5,aggregated,4.12,µg/m³,0x000
+2026-10-14T09:40:00Z,,0,air_temperature,aggregated,23.38,°C,0x000
 ```
 
+- The `# location` line is only there if a location is set. A change applies after the restart, so it always starts a new file.
 - Before the first time sync, `utc` is empty and `uptime_s` holds the seconds since boot; the `# time synced` line converts them: UTC = sync time − (245 − uptime_s).
+- Two sensors measuring the same phenomenon share its file; `slot` tells them apart.
 - `kind` is `raw`, `corrected` (calibration) or `aggregated` (10-min mean of the uplink window).
 - `quality` uses the [quality flags](#quality-flags).
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdint.h>
 #include <stdio.h>
 
 #include "FileSystem.h"
@@ -13,6 +14,10 @@
 
 class SdCardFs : public FileSystem {
  public:
+  // Files that can be open at the same time. Mounting takes one contiguous heap block of about
+  // 4.2 KB plus 4.2 KB per file (4 KB sector buffers: FATFS_SECTOR_4096 + PER_FILE_CACHE).
+  explicit SdCardFs(uint8_t maxOpenFiles = 2) : maxOpenFiles_(maxOpenFiles) {}
+
   bool mount() override;
   void unmount() override;
   bool ensureDir(const char* path) override;
@@ -30,5 +35,6 @@ class SdCardFs : public FileSystem {
   FILE* openRead(const char* path);
 
  private:
+  uint8_t maxOpenFiles_;
   bool mounted_ = false;
 };

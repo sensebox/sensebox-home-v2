@@ -6,7 +6,7 @@
 // NVS-backed persistence (plan §5, §5.1). Three separate areas:
 //   "cfg" namespace  - the station config JSON (survives OTA, migrated on load)
 //   "sec" namespace  - secrets (LoRaWAN AppKey, ...). Never exported, never logged.
-//   "sys" namespace  - small system counters (boot guard)
+//   "sys" namespace  - small system values (boot guard, boot counter, last known time)
 //   factory_id partition - device identity written once in production
 //
 // Secret values are only read by the module that needs them (e.g. the LoRaWAN stack).
@@ -37,6 +37,9 @@ uint8_t loadUnhealthyBoots();
 void saveUnhealthyBoots(uint8_t value);
 // Increments and returns the boot counter (1, 2, ...). Names the SD card files of this boot.
 uint32_t nextBootId();
+// Last known UTC time (seconds), 0 if none. Continued after a power loss, see SystemTime.h.
+uint32_t loadLastUtc();
+void saveLastUtc(uint32_t utc);
 
 // --- device identity (factory_id partition, read-only for the firmware) -------------
 struct DeviceIdentity {

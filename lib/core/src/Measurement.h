@@ -14,6 +14,9 @@ enum class Phenomenon : uint8_t {
   PM2_5,
   PM4,
   PM10,
+  BatteryVoltage,
+  BatterySoc,   // state of charge
+  BatteryRate,  // change of the state of charge: > 0 charging, < 0 discharging
   Count
 };
 
@@ -22,6 +25,8 @@ enum class Unit : uint8_t {
   DegC,
   Percent,
   UgPerM3,
+  Volt,
+  PercentPerHour,
   Count
 };
 
@@ -42,6 +47,7 @@ constexpr uint16_t kCommRetry = 1 << 5;       // value obtained after a bus retr
 constexpr uint16_t kTimeUnsynced = 1 << 6;    // timestamp is uptime seconds, not UTC
 constexpr uint16_t kIncompleteAgg = 1 << 7;   // aggregate built from fewer samples than expected
 constexpr uint16_t kClamped = 1 << 8;         // value clamped to fit a transport encoding
+constexpr uint16_t kTimeEstimated = 1 << 9;   // UTC continued from the last known time after a power loss
 
 // Flags that exclude a sample from aggregation.
 constexpr uint16_t kExcludeFromAggregate = kOutOfRange | kImplausible | kSpike | kStuck | kWarmup;

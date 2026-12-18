@@ -5,6 +5,7 @@
 #include <NetworkUdp.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <errno.h>
 #include <esp_mac.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include "CaptiveDns.h"
 #include "ConfigEditor.h"
 #include "Log.h"
+#include "MdnsResponder.h"
 #include "PersistentStore.h"
 #include "SdCardFs.h"
 #include "ServicePassword.h"
@@ -30,9 +32,12 @@ constexpr size_t kResponseSize = 6144;  // per request, freed afterwards
 constexpr uint8_t kMaxClients = 2;  // each WiFi station costs RAM
 constexpr uint32_t kRebootDelayMs = 500;
 constexpr uint32_t kLowHeapWarning = 30000;
-// The SD card isn't used in service mode, except while a file request runs: mounting it
-// costs ~5-9 KB of heap (FAT structures, file buffer), which must not starve WiFi.
+// The SD card isn't used in service mode, except while a file request runs. Mounting it with one
+// open file takes one contiguous block of ~8.4 KB (FAT volume and file, each with a 4 KB sector
+// buffer) plus ~1-2 KB for the SPI/SD driver. The total free heap must also leave room for WiFi.
+constexpr uint8_t kSdOpenFiles = 1;  // a request reads one file at a time
 constexpr uint32_t kMinHeapForSd = 16000;
+constexpr uint32_t kMinBlockForSd = 10000;
 constexpr size_t kMaxListedFiles = 40;  // newest files only
 constexpr size_t kDownloadChunk = 1436;  // one TCP segment
 
@@ -42,6 +47,7 @@ struct Context {
   ServiceMode::Options options;
   WebServer* server = nullptr;
   NetworkUDP* dns = nullptr;  // captive DNS, polled from the main loop (no extra task)
+  NetworkUDP* mdns = nullptr;  // answers sensebox.local, polled the same way
   char* response = nullptr;   // valid during one request
   char ssid[33] = {};
   uint32_t lastActivityMs = 0;
@@ -122,12 +128,15 @@ void handleStatus() {
                    "{\"mode\":\"service\",\"firmware\":\"%s\",\"service\":{\"ssid\":\"%s\",\"clients\":%u,"
                    "\"uptimeS\":%lu,\"secondsLeft\":%lu,\"apTimeoutMin\":%u,\"noClientExitS\":%lu,"
                    "\"startup\":%s,\"defaultPassword\":%s,\"freeHeap\":%lu,\"minFreeHeap\":%lu},"
+                   "\"time\":{\"utc\":%lu,\"estimated\":%s},"
                    "\"slot\":\"%s\",\"lastUpdateRolledBack\":%s,\"snapshot\":",
                    SBH_FW_VERSION, g.ssid, mode.clients(), static_cast<unsigned long>(sysinfo::uptimeMs() / 1000),
                    static_cast<unsigned long>(mode.secondsLeft(now)), g.options.apTimeoutMin,
                    static_cast<unsigned long>(g.noClientExit.secondsLeft(mode.clients(), now)),
                    g.options.startupWindowSec > 0 ? "true" : "false", servicepw::isSet() ? "false" : "true",
                    static_cast<unsigned long>(sysinfo::freeHeap()), static_cast<unsigned long>(sysinfo::minFreeHeap()),
+                   static_cast<unsigned long>(g.options.clock->nowUtc()),
+                   g.options.clock->isEstimated() ? "true" : "false",
                    g.running.partition, g.running.previousRolledBack ? "true" : "false");
   size_t len = static_cast<size_t>(n);
   size_t snapLen = 0;
@@ -242,6 +251,18 @@ void handlePostServicePassword() {
   sendResult(ok, err);
 }
 
+// Takes over the time of the phone or laptop. Stored by systime::tick() in the main loop.
+void handlePostTime() {
+  auto buf = beginRequest();
+  if (outOfMemory(buf)) return;
+  JsonDocument doc;
+  if (!readBody(doc)) return;
+  const uint64_t utcMs = static_cast<uint64_t>(doc["utc"] | 0u) * 1000u;
+  const bool ok = g.options.clock->setUtc(utcMs, g.options.clock->uptimeMs(), TimeSource::Browser);
+  if (ok) LOGI(kTag, "time set from the web UI");
+  sendResult(ok, "invalid time");
+}
+
 void handleReboot() {
   auto buf = beginRequest();
   if (outOfMemory(buf)) return;
@@ -251,14 +272,21 @@ void handleReboot() {
   g.rebootAtMs = millis() + kRebootDelayMs;  // let the response go out first
 }
 
-// The captive DNS is closed during a firmware upload: nobody answers it then (the upload blocks
+bool beginMdns() {
+  const uint8_t* ip = mdns_responder::kGroup;
+  return g.mdns->beginMulticast(IPAddress(ip[0], ip[1], ip[2], ip[3]), mdns_responder::kPort);
+}
+
+// Captive DNS and mDNS are closed during a firmware upload: nobody answers it then (the upload blocks
 // the main loop), and queued queries would hold WiFi buffers.
 void pauseDns(bool pause) {
   if (g.dns == nullptr) return;
   if (pause) {
     g.dns->stop();
+    if (g.mdns != nullptr) g.mdns->stop();
   } else {
     g.dns->begin(53);
+    if (g.mdns != nullptr) beginMdns();
   }
 }
 
@@ -275,34 +303,46 @@ void sendSmallError(const char* msg) {
 // Mounts the card for the lifetime of one request.
 class SdSession {
  public:
-  SdSession() : ok_(sysinfo::freeHeap() >= kMinHeapForSd && fs_.mount()) {}
+  SdSession() : fs_(kSdOpenFiles), heapOk_(enoughHeap()), ok_(heapOk_ && fs_.mount()) {}
   ~SdSession() { fs_.unmount(); }
+  static bool enoughHeap() {
+    return sysinfo::freeHeap() >= kMinHeapForSd && sysinfo::largestFreeBlock() >= kMinBlockForSd;
+  }
+  bool heapOk() const { return heapOk_; }
   bool ok() const { return ok_; }
   SdCardFs& fs() { return fs_; }
 
  private:
   SdCardFs fs_;
+  bool heapOk_;
   bool ok_;
 };
+
+// Answer when SdSession isn't ok(). An empty card is not an error: it gives an empty list.
+void sendSdError(const SdSession& sd) {
+  sendSmallError(!sd.heapOk()
+                     ? "not enough memory to read the SD card right now. Restart the box and try again."
+                     : "SD card not found or not readable. Is it inserted and formatted as FAT32?");
+}
 
 // Which files a list/download request is about: logs (/logs/*.log) or measurements (/data/*.csv).
 struct SdKind {
   const char* dir;
   const char* ext;  // with dot, 4 characters
-  const char* contentType;
 };
-constexpr SdKind kLogFiles{storagefmt::kLogDir, ".log", "text/plain; charset=utf-8"};
-constexpr SdKind kDataFiles{storagefmt::kDataDir, ".csv", "text/csv; charset=utf-8"};
+constexpr SdKind kLogFiles{storagefmt::kLogDir, ".log"};
+constexpr SdKind kDataFiles{storagefmt::kDataDir, ".csv"};
 
 struct FileEntry {
   uint64_t key;
-  char name[24];
+  char name[storagefmt::kNameLen];
 };
 
 // A name like B000042-0001.log with the extension of `kind`. Also rules out paths like ../
-bool validFileName(const char* name, const SdKind& kind, uint32_t& boot, uint16_t& part) {
+bool validFileName(const char* name, const SdKind& kind, uint32_t& boot, uint16_t& part,
+                   Phenomenon* phenomenon = nullptr) {
   const size_t len = strlen(name);
-  return storagefmt::parseFileName(name, boot, part) && len < sizeof(FileEntry::name) && len >= 4 &&
+  return storagefmt::parseFileName(name, boot, part, phenomenon) && len < sizeof(FileEntry::name) && len >= 4 &&
          strcmp(name + len - 4, kind.ext) == 0;
 }
 
@@ -315,15 +355,18 @@ struct FileScan {
   uint32_t older = 0;  // files older than `before`, this page included
   uint64_t before = UINT64_MAX;
   const SdKind* kind = nullptr;
+  Phenomenon only = Phenomenon::Unknown;  // Unknown = all
 };
 
 void onSdFile(const char* name, void* p) {
   FileScan& s = *static_cast<FileScan*>(p);
   uint32_t boot;
   uint16_t part;
-  if (!validFileName(name, *s.kind, boot, part)) return;
+  Phenomenon ph;
+  if (!validFileName(name, *s.kind, boot, part, &ph)) return;
+  if (s.only != Phenomenon::Unknown && ph != s.only) return;
   ++s.total;
-  const uint64_t key = storagefmt::fileKey(boot, part);
+  const uint64_t key = storagefmt::fileKey(boot, part, ph);
   if (key >= s.before) return;
   ++s.older;
   size_t slot = s.count;
@@ -343,28 +386,43 @@ void onSdFile(const char* name, void* p) {
 void handleSdList(const SdKind& kind) {
   g.lastActivityMs = millis();
   sysinfo::watchdogFeed();
+  Phenomenon only = Phenomenon::Unknown;  // all
+  const String& onlyArg = g.server->arg("phenomenon");
+  if (onlyArg.length() > 0 && !phenomenonFromName(onlyArg.c_str(), only)) {
+    sendSmallError("unknown phenomenon");
+    return;
+  }
+  uint64_t before = UINT64_MAX;
+  if (g.server->hasArg("before")) {
+    uint32_t boot;
+    uint16_t part;
+    Phenomenon ph;
+    if (!storagefmt::parseFileName(g.server->arg("before").c_str(), boot, part, &ph)) {
+      sendSmallError("invalid file name");
+      return;
+    }
+    before = storagefmt::fileKey(boot, part, ph);
+  }
+  // Mount first: the card needs the largest heap block, the file list fits in what is left.
+  SdSession sd;
+  if (!sd.ok()) {
+    sendSdError(sd);
+    return;
+  }
   auto scan = sysinfo::makeTemp<FileScan>();
   if (!scan) {
     sendSmallError("out of memory");
     return;
   }
   scan->kind = &kind;
-  if (g.server->hasArg("before")) {
-    uint32_t boot;
-    uint16_t part;
-    if (!storagefmt::parseFileName(g.server->arg("before").c_str(), boot, part)) {
-      sendSmallError("invalid file name");
-      return;
-    }
-    scan->before = storagefmt::fileKey(boot, part);
-  }
-  SdSession sd;
-  if (!sd.ok()) {
-    sendSmallError(sysinfo::freeHeap() < kMinHeapForSd ? "not enough memory to read the SD card right now"
-                                                          : "SD card not found or not readable");
+  scan->only = only;
+  scan->before = before;
+  // A missing directory (nothing written yet) is an empty list; any other failure is an error,
+  // not "0 files".
+  if (!sd.fs().list(kind.dir, onSdFile, scan.get()) && errno != ENOENT) {
+    sendSmallError("could not read the directory on the SD card");
     return;
   }
-  sd.fs().list(kind.dir, onSdFile, scan.get());
   // newest first
   for (size_t i = 1; i < scan->count; ++i) {
     for (size_t j = i; j > 0 && scan->items[j].key > scan->items[j - 1].key; --j) {
@@ -404,7 +462,66 @@ void handleSdList(const SdKind& kind) {
   sendJson(200, buf.get(), len);
 }
 
-void pauseDns(bool pause);
+// Deletes one file, or all files of this kind in batches of kMaxListedFiles per request, so the
+// main loop is never blocked for long. No file is open in service mode, so any may be deleted;
+// other people's files on the card don't match the name pattern and are never touched.
+void handleSdDelete(const SdKind& kind) {
+  g.lastActivityMs = millis();
+  JsonDocument doc;
+  if (!g.server->hasArg("plain") || deserializeJson(doc, g.server->arg("plain")) != DeserializationError::Ok) {
+    sendSmallError("request body must be a JSON object");
+    return;
+  }
+  const bool all = doc["all"] | false;
+  auto scan = sysinfo::makeTemp<FileScan>();
+  if (!scan) {
+    sendSmallError("out of memory");
+    return;
+  }
+  scan->kind = &kind;
+  const char* only = doc["phenomenon"] | "";
+  if (only[0] != '\0' && !phenomenonFromName(only, scan->only)) {
+    sendSmallError("unknown phenomenon");  // never fall back to deleting everything
+    return;
+  }
+  if (!all) {
+    const char* name = doc["name"] | "";
+    uint32_t boot;
+    uint16_t part;
+    if (!validFileName(name, kind, boot, part)) {
+      sendSmallError("invalid file name");
+      return;
+    }
+    strcpy(scan->items[0].name, name);
+    scan->count = scan->total = 1;
+  }
+  SdSession sd;
+  if (!sd.ok()) {
+    sendSdError(sd);
+    return;
+  }
+  if (all && !sd.fs().list(kind.dir, onSdFile, scan.get())) {
+    sendSmallError("could not read the directory");
+    return;
+  }
+  char path[storagefmt::kPathLen];
+  for (size_t i = 0; i < scan->count; ++i) {
+    sysinfo::watchdogFeed();
+    snprintf(path, sizeof(path), "%s/%s", kind.dir, scan->items[i].name);
+    if (sd.fs().remove(path)) continue;
+    LOGW(kTag, "could not delete %s", path);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "could not delete %s", scan->items[i].name);
+    sendSmallError(msg);
+    return;
+  }
+  sysinfo::watchdogFeed();
+  LOGI(kTag, "deleted %u file(s) in %s from the web UI", static_cast<unsigned>(scan->count), kind.dir);
+  char json[80];
+  const int n = snprintf(json, sizeof(json), "{\"ok\":true,\"deleted\":%u,\"remaining\":%lu}",
+                         static_cast<unsigned>(scan->count), static_cast<unsigned long>(scan->total - scan->count));
+  sendJson(200, json, static_cast<size_t>(n));
+}
 
 // Streams one file. The download blocks the main loop, so the watchdog is fed per chunk.
 void handleSdFile(const SdKind& kind) {
@@ -416,14 +533,14 @@ void handleSdFile(const SdKind& kind) {
     sendSmallError("invalid file name");
     return;
   }
+  SdSession sd;  // first: the card needs the largest heap block
+  if (!sd.ok()) {
+    sendSdError(sd);
+    return;
+  }
   auto chunk = sysinfo::makeTempBuffer(kDownloadChunk);
   if (!chunk) {
     sendSmallError("out of memory");
-    return;
-  }
-  SdSession sd;
-  if (!sd.ok()) {
-    sendSmallError("SD card not found, not readable or not enough memory");
     return;
   }
   char path[storagefmt::kPathLen];
@@ -439,7 +556,9 @@ void handleSdFile(const SdKind& kind) {
   g.server->sendHeader("Content-Disposition", String("attachment; filename=\"") + name + "\"");
   g.server->sendHeader("Cache-Control", "no-store");
   g.server->setContentLength(static_cast<size_t>(size));
-  g.server->send(200, kind.contentType, "");
+  // Not text/plain or text/csv: some browsers show those instead of saving them.
+  g.server->sendHeader("X-Content-Type-Options", "nosniff");
+  g.server->send(200, "application/octet-stream", "");
   int64_t sent = 0;
   while (sent < size) {
     const size_t n = fread(chunk.get(), 1, kDownloadChunk, f);
@@ -580,12 +699,14 @@ bool ServiceMode::begin(const Options& options) {
     return false;
   }
   // The password goes to the serial console only (physical access), never into the log ring.
-  Serial.printf("\n*** service mode: WiFi \"%s\", password \"%s\"%s, then open http://%s/ ***\n\n", g.ssid, password,
+  Serial.printf("\n*** service mode: WiFi \"%s\", password \"%s\"%s, then open http://sensebox.local/ or http://%s/ ***\n\n", g.ssid, password,
                 isDefault ? " (default)" : "", WiFi.softAPIP().toString().c_str());
   memset(password, 0, sizeof(password));
 
   g.dns = new NetworkUDP();
   if (!g.dns->begin(53)) LOGW(kTag, "captive DNS could not start; open http://%s/ manually", WiFi.softAPIP().toString().c_str());
+  g.mdns = new NetworkUDP();
+  if (!beginMdns()) LOGW(kTag, "mDNS could not start; sensebox.local won't work, the IP address does");
 
   g.server = new WebServer(80);
   g.server->on("/", HTTP_GET, handleIndex);
@@ -596,12 +717,15 @@ bool ServiceMode::begin(const Options& options) {
   g.server->on("/api/config/field", HTTP_POST, handlePostField);
   g.server->on("/api/appkey", HTTP_POST, handlePostAppKey);
   g.server->on("/api/service-password", HTTP_POST, handlePostServicePassword);
+  g.server->on("/api/time", HTTP_POST, handlePostTime);
   g.server->on("/api/reboot", HTTP_POST, handleReboot);
   g.server->on("/api/ota", HTTP_POST, handleOtaDone, handleOtaChunk);
   g.server->on("/api/sdlogs", HTTP_GET, [] { handleSdList(kLogFiles); });
   g.server->on("/api/sdlogs/file", HTTP_GET, [] { handleSdFile(kLogFiles); });
   g.server->on("/api/sddata", HTTP_GET, [] { handleSdList(kDataFiles); });
   g.server->on("/api/sddata/file", HTTP_GET, [] { handleSdFile(kDataFiles); });
+  g.server->on("/api/sdlogs/delete", HTTP_POST, [] { handleSdDelete(kLogFiles); });
+  g.server->on("/api/sddata/delete", HTTP_POST, [] { handleSdDelete(kDataFiles); });
   g.server->onNotFound(handleNotFound);
   g.server->begin();
 
@@ -609,7 +733,7 @@ bool ServiceMode::begin(const Options& options) {
   g.noClientExit.begin(g.lastActivityMs, static_cast<uint32_t>(options.idleExitSec) * 1000u,
                        static_cast<uint32_t>(options.startupWindowSec) * 1000u);
   if (options.startupWindowSec > 0) {
-    LOGI(kTag, "started at power-on: normal mode follows in %u s unless a device connects", options.startupWindowSec);
+    LOGI(kTag, "startup window: normal mode follows in %u s unless a device connects", options.startupWindowSec);
   }
   LOGI(kTag, "access point \"%s\" up at %s, closes after %u min without activity", g.ssid,
        WiFi.softAPIP().toString().c_str(), g.options.apTimeoutMin);
@@ -643,11 +767,34 @@ void pollDns() {
     g.dns->endPacket();
   }
 }
+
+// Answers pending mDNS queries for sensebox.local.
+void pollMdns() {
+  if (g.mdns == nullptr) return;
+  for (int i = 0; i < 4; ++i) {
+    if (g.mdns->parsePacket() <= 0) return;
+    uint8_t query[mdns_responder::kMaxQuery];
+    const int n = g.mdns->read(query, sizeof(query));
+    g.mdns->clear();  // drop the rest of a longer packet, or the next one is never received
+    if (n <= 0) continue;
+    const IPAddress ip = WiFi.softAPIP();
+    const uint8_t ipv4[4] = {ip[0], ip[1], ip[2], ip[3]};
+    uint8_t answer[mdns_responder::kMaxReply];
+    const mdns_responder::Reply r = mdns_responder::buildReply(query, static_cast<size_t>(n), g.mdns->remotePort(),
+                                                               ipv4, answer, sizeof(answer));
+    if (r.len == 0) continue;
+    const bool ok = r.multicast ? g.mdns->beginMulticastPacket() : g.mdns->beginPacket(g.mdns->remoteIP(), g.mdns->remotePort());
+    if (!ok) continue;
+    g.mdns->write(answer, r.len);
+    g.mdns->endPacket();
+  }
+}
 }  // namespace
 
 void ServiceMode::loop(uint32_t nowMs) {
   if (g.server == nullptr) return;
   pollDns();
+  pollMdns();
   g.server->handleClient();
   g.response = nullptr;  // only valid during a request
   nowMs = millis();  // handlers update lastActivityMs with the current time
@@ -663,7 +810,7 @@ void ServiceMode::loop(uint32_t nowMs) {
   }
   if (secondsLeft(nowMs) == 0 || nobodyLeft) {
     if (nobodyLeft && !g.noClientExit.clientSeen()) {
-      LOGI(kTag, "no device connected within %u s after power-on, starting normal mode", g.options.startupWindowSec);
+      LOGI(kTag, "no device connected within %u s after the start, starting normal mode", g.options.startupWindowSec);
     } else if (nobodyLeft) {
       LOGI(kTag, "no device connected for %u s, restarting into normal mode", g.options.idleExitSec);
     } else {

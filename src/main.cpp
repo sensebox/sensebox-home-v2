@@ -29,10 +29,12 @@
 #include "SerialConsole.h"
 #include "ServiceMode.h"
 #include "SinkFanout.h"
+#include "SleepPlan.h"
 #include "StationConfig.h"
 #include "StatusCapture.h"
 #include "StatusLed.h"
 #include "SystemInfo.h"
+#include "SystemTime.h"
 #include "Updater.h"
 #include "Version.h"
 
@@ -50,6 +52,9 @@ constexpr const char* kTag = "main";
 constexpr uint32_t kLoopPeriodMs = 1000;
 constexpr uint32_t kFastLoopPeriodMs = 50;
 constexpr uint32_t kServiceLoopPeriodMs = 100;
+// Energy saving mode: short passes while a measurement runs, so the box sleeps again sooner.
+constexpr uint32_t kEnergySavingLoopPeriodMs = 100;
+constexpr uint32_t kLedOffMs = 250;  // the LED task draws every 100 ms
 constexpr uint32_t kStatusLogIntervalMs = 5u * 60u * 1000u;
 
 uint64_t uptimeMs() { return sysinfo::uptimeMs(); }
@@ -164,6 +169,18 @@ void logSensorBus() {
 }
 
 void startUplinks() {
+  if (g_config.power.energySaving) {
+    board::setRadioPower(false);
+    g_health.setStatus(g_health.add("lorawan"), ComponentStatus::Disabled);
+    LOGI(kTag, "energy saving: measuring every %lu s to the SD card, LoRaWAN is switched off (power.energySaving)",
+         static_cast<unsigned long>(g_config.power.intervalSec));
+    return;
+  }
+  if (g_config.storage.sdOnly) {
+    g_health.setStatus(g_health.add("lorawan"), ComponentStatus::Disabled);
+    LOGI(kTag, "SD card only: LoRaWAN is switched off (storage.sdOnly)");
+    return;
+  }
   for (uint8_t i = 0; i < g_config.uplinkCount; ++i) {
     const config::UplinkConfig& u = g_config.uplinks[i];
     if (!config::isLoRaWan(u.type) || g_uplink != nullptr) continue;
@@ -217,6 +234,7 @@ void runSelfTest(uint32_t nowMs) {
     case SelfTest::Result::Passed:
       if (updater::markValid()) {
         LOGI("ota", "new firmware %s passed the self-test and is kept", SBH_FW_VERSION);
+        g_sensors.allowDeepStandby(true);  // no rollback any more
       } else {
         LOGE("ota", "could not mark the firmware as valid");
       }
@@ -258,26 +276,67 @@ bool wantsFastLoop() {
   return g_serviceRequested || g_button.pressed() || board::serviceButtonPressed() || Serial.available() > 0;
 }
 
-// Service mode at power-on (service.startupWindowSec): only after a power-on or the reset button,
-// not after software restarts (leaving service mode, console `reboot`, OTA) or crashes, so leaving
-// the window by a restart starts normal mode. Never while a fresh update waits for its self-test.
-bool wantsStartupServiceMode() {
-  return g_config.service.startupWindowSec > 0 && sysinfo::lastResetWasPowerOn() && !g_running.pendingVerify;
+// End of a pass in energy saving mode: sleeps until the next sensor (or SD card retry) is due.
+// Stays awake while the button, the console or a computer on USB needs the box (sleeping would
+// cut the USB connection), and while a fresh firmware is being checked.
+void sleepUntilDue(uint32_t passStartMs) {
+  if (wantsFastLoop() || g_selfTest.running() || board::usbHostConnected()) {
+    if (g_led.mode() == StatusLed::Mode::Off) g_led.setMode(StatusLed::Mode::Health);
+    waitForNextPass(passStartMs, wantsFastLoop() ? kFastLoopPeriodMs : kLoopPeriodMs);
+    return;
+  }
+  if (sleepplan::durationMs(g_sensors.msUntilDue(millis())) == 0) {
+    waitForNextPass(passStartMs, kEnergySavingLoopPeriodMs);
+    return;
+  }
+  g_sd.suspend(millis());
+  // The LED keeps its last colour by itself. It stays off from the first sleep on.
+  if (g_led.mode() != StatusLed::Mode::Off) {
+    g_led.setMode(StatusLed::Mode::Off);
+    vTaskDelay(pdMS_TO_TICKS(kLedOffMs));
+  }
+
+  const uint32_t nowMs = millis();
+  const uint32_t sensorsMs = g_sensors.msUntilDue(nowMs);
+  const uint32_t sdMs = g_sd.msUntilDue(nowMs);
+  const uint32_t sleepMs = sleepplan::durationMs(sensorsMs < sdMs ? sensorsMs : sdMs);
+  if (sleepMs == 0) {
+    waitForNextPass(passStartMs, kEnergySavingLoopPeriodMs);
+    return;
+  }
+  LOGD(kTag, "sleeping %lu ms", static_cast<unsigned long>(sleepMs));
+  sysinfo::breadcrumb("sleep");
+  const bool slept = board::lightSleep(sleepMs);
+  sysinfo::breadcrumb("loop");
+  if (!slept) waitForNextPass(millis(), kEnergySavingLoopPeriodMs);
+}
+
+// Service mode at start (service.startupWindowSec): after every start, i.e. power-on, reset button,
+// flashing and console `reboot`. Exceptions:
+//   - the restart that leaves service mode, or the box would never start measuring;
+//   - crashes and brownouts: measuring resumes at once, and WiFi could cause the next brownout;
+//   - a fresh update that waits for its self-test (the restart after the window would roll it back).
+bool wantsStartupServiceMode(bool serviceModeRan) {
+  if (g_config.service.startupWindowSec == 0 || g_running.pendingVerify || g_app.safeMode) return false;
+  if (sysinfo::lastResetWasCrash()) return false;
+  return !(sysinfo::lastResetWasSoftware() && serviceModeRan);
 }
 
 void startServiceMode(bool startup) {
   sysinfo::breadcrumb("service");
+  bootmode::markServiceModeRunning();
   g_led.setMode(StatusLed::Mode::ServiceMode);
   // The web server can wait up to 5 s for a slow client (e.g. a POST body that stalls); with the
   // default 5 s watchdog that would end in a crash reset.
   sysinfo::watchdogSetTimeout(15000);
   const StatusSnapshot& snap = bootmode::snapshot();
   const bool haveSnapshot = snapshot::isValid(snap);
-  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s", startup ? " (power-on)" : "",
+  LOGI(kTag, "SERVICE MODE%s: sensors and LoRaWAN are off%s", startup ? " (startup window)" : "",
        haveSnapshot ? "" : " (no saved status)");
 
   ServiceMode::Options options;
   options.running = &g_config;
+  options.clock = &g_clock;
   options.snapshot = haveSnapshot ? &snap : nullptr;
   options.deviceSerial = g_identity.serial;
   options.boardRevision = g_identity.hardware;
@@ -314,6 +373,7 @@ void setup() {
 
   // One-shot: consumed now, so any later restart is a normal start again.
   g_app.serviceMode = bootmode::consumeServiceModeRequest();
+  const bool serviceModeRan = bootmode::consumeServiceModeRan();
   if (!g_app.serviceMode) snapshot::invalidate(bootmode::snapshot());
 
   persist::begin();
@@ -327,10 +387,10 @@ void setup() {
   }
 
   loadConfig();
-  // Decided after the config is loaded (the window length is a config setting). Safe mode is not
-  // possible here: a power-on is a normal start for the boot guard.
+  systime::restore(g_clock, !g_config.loRaWanActive());
+  // Decided after the config is loaded (the window length is a config setting).
   bool startupService = false;
-  if (!g_app.serviceMode && wantsStartupServiceMode()) {
+  if (!g_app.serviceMode && wantsStartupServiceMode(serviceModeRan)) {
     g_app.serviceMode = true;
     startupService = true;
   }
@@ -355,6 +415,11 @@ void setup() {
     sdOptions.storage = g_config.storage;
     sdOptions.firmware = SBH_FW_VERSION;
     sdOptions.station = g_config.name;
+    sdOptions.hasLocation = g_config.hasLocation;
+    sdOptions.lat = g_config.lat;
+    sdOptions.lon = g_config.lon;
+    // Little is written then, and determining the free space costs time awake.
+    if (g_config.power.energySaving) sdOptions.janitorIntervalMs = 6u * 3600u * 1000u;
     logger::addSink(&g_sd);
     g_sd.begin(sdOptions, millis());
 
@@ -367,6 +432,8 @@ void setup() {
     g_windowMeans.add(&g_measurementLog);
     g_windowMeans.add(&g_sd);
     g_sensors.configure(g_config, drivers::table(), drivers::count());
+    // Not while a fresh firmware is checked: the old one couldn't wake a sleeping sensor.
+    g_sensors.allowDeepStandby(!g_selfTest.running());
     g_sensors.begin(millis());
 
     sysinfo::breadcrumb("setup:uplinks");
@@ -387,6 +454,7 @@ void loop() {
   if (g_app.serviceMode) {
     // Nothing of normal operation runs; the BOOT button is ignored (leave by restarting).
     g_service.loop(nowMs);
+    systime::tick(g_clock, nowMs, !g_config.loRaWanActive());
     if (Serial.available() > 0) g_service.markActivity();
     g_console.poll(nowMs);
     g_led.poll(nowMs);
@@ -400,6 +468,7 @@ void loop() {
     if (g_uplink != nullptr) g_uplink->tick(nowMs);
     g_sd.tick(nowMs);
   }
+  systime::tick(g_clock, nowMs, !g_config.loRaWanActive());
   if (g_bootGuard.tick(nowMs)) {
     persist::saveUnhealthyBoots(0);
     LOGI(kTag, "healthy for %lu min, boot counter reset", static_cast<unsigned long>(BootGuard::kHealthyAfterMs / 60000));
@@ -411,5 +480,9 @@ void loop() {
   g_led.poll(nowMs);
   periodicStatusLog(nowMs);
 
+  if (g_config.power.energySaving && !g_app.safeMode) {
+    sleepUntilDue(nowMs);
+    return;
+  }
   waitForNextPass(nowMs, wantsFastLoop() ? kFastLoopPeriodMs : kLoopPeriodMs);
 }

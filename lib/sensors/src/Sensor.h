@@ -44,7 +44,7 @@ struct SensorDescriptor {
   }
 };
 
-enum class SensorState : uint8_t { Uninitialized = 0, Initializing, WarmingUp, Ready, Measuring, Error, Disabled };
+enum class SensorState : uint8_t { Uninitialized = 0, Initializing, WarmingUp, Ready, Measuring, Error, Disabled, Standby };
 
 enum class SensorError : uint8_t {
   None = 0,
@@ -84,6 +84,17 @@ class Sensor {
   virtual SensorError lastError() const = 0;
   // Re-initialises after an error (bus recovery, soft reset, ...). Same contract as begin().
   virtual void reset(uint32_t nowMs) = 0;
+  // Energy saving mode, for sensors that draw much power while idle: time from wake() to Ready.
+  // 0 = the sensor has no standby. The value must not change between standby() and wake().
+  virtual uint32_t standbyWakeMs() const { return 0; }
+  // Ready -> Standby. On failure the state becomes Error.
+  virtual void standby(uint32_t nowMs) { (void)nowMs; }
+  // Standby -> WarmingUp. On failure the state becomes Error.
+  virtual void wake(uint32_t nowMs) { (void)nowMs; }
+  // Whether standby() may use a deeper sleep that only this firmware wakes from. Off while a fresh
+  // firmware is being checked: after a rollback the old firmware couldn't start the sensor again.
+  // Off by default; takes effect at the next standby().
+  virtual void allowDeepStandby(bool allowed) { (void)allowed; }
   // Optional: serial number for traceability.
   virtual bool serialNumber(char* buf, size_t len) const {
     (void)buf;

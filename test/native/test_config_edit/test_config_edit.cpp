@@ -76,6 +76,45 @@ void test_eui_without_lorawan_uplink() {
   TEST_ASSERT_NOT_NULL(strstr(g_err, "no LoRaWAN uplink"));
 }
 
+void test_set_location() {
+  TEST_ASSERT_EQUAL(static_cast<int>(Field::Location), static_cast<int>(fieldFromPath("station", "location")));
+  strcpy(g_cfg.deploymentJson, "{\"shield\":\"V2\"}");
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::Location, "51.0301, 7.8512", g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(g_cfg.hasLocation);
+  TEST_ASSERT_EQUAL_STRING("{\"shield\":\"V2\",\"lat\":51.0301,\"lon\":7.8512}", g_cfg.deploymentJson);
+
+  const char* bad[] = {"51,0301", "51,0301 7,8512", "51.0301", "91.0, 7.0", "51.0, 181.0", "abc", "51.0, 7.0 x", "5-1.0, 7.0", "51.0.1, 7.0"};
+  for (const char* b : bad) TEST_ASSERT_FALSE_MESSAGE(setField(g_cfg, Field::Location, b, g_err, sizeof(g_err)), b);
+  TEST_ASSERT_TRUE(g_cfg.hasLocation);  // unchanged after failed edits
+
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::Location, " -33.5  -70.25 ", g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(g_cfg.lat == -33.5 && g_cfg.lon == -70.25);
+
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::Location, "", g_err, sizeof(g_err)));
+  TEST_ASSERT_FALSE(g_cfg.hasLocation);
+  TEST_ASSERT_EQUAL_STRING("{\"shield\":\"V2\"}", g_cfg.deploymentJson);
+}
+
+void test_set_sd_only() {
+  TEST_ASSERT_EQUAL(static_cast<int>(Field::SdOnly), static_cast<int>(fieldFromPath("storage", "sdonly")));
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::SdOnly, "true", g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(g_cfg.storage.sdOnly);
+  TEST_ASSERT_FALSE(setField(g_cfg, Field::SdOnly, "maybe", g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(g_cfg.storage.sdOnly);
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::SdOnly, "false", g_err, sizeof(g_err)));
+  TEST_ASSERT_FALSE(g_cfg.storage.sdOnly);
+}
+
+void test_set_energy_saving() {
+  TEST_ASSERT_EQUAL(static_cast<int>(Field::EnergySaving), static_cast<int>(fieldFromPath("power", "energysaving")));
+  TEST_ASSERT_TRUE(setField(g_cfg, Field::EnergySaving, "true", g_err, sizeof(g_err)));
+  TEST_ASSERT_TRUE(g_cfg.power.energySaving);
+  TEST_ASSERT_FALSE(g_cfg.storage.sdOnly);
+  TEST_ASSERT_FALSE(setField(g_cfg, Field::EnergySaving, "1", g_err, sizeof(g_err)));
+  TEST_ASSERT_EQUAL_STRING("energySaving must be true or false", g_err);
+  TEST_ASSERT_TRUE(g_cfg.power.energySaving);
+}
+
 void test_edited_config_survives_roundtrip() {
   setField(g_cfg, Field::Name, "Olpe-017", g_err, sizeof(g_err));
   setField(g_cfg, Field::LoRaWanDevEui, "70B3D57ED0001234", g_err, sizeof(g_err));
@@ -97,6 +136,9 @@ int main() {
   RUN_TEST(test_set_euis_normalises_input);
   RUN_TEST(test_invalid_euis_are_rejected);
   RUN_TEST(test_eui_without_lorawan_uplink);
+  RUN_TEST(test_set_location);
+  RUN_TEST(test_set_sd_only);
+  RUN_TEST(test_set_energy_saving);
   RUN_TEST(test_edited_config_survives_roundtrip);
   return UNITY_END();
 }

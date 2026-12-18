@@ -14,9 +14,13 @@ enum class Field : unsigned char {
   Name,           // station.name
   LoRaWanDevEui,  // first LoRaWAN uplink: devEui
   LoRaWanJoinEui, // first LoRaWAN uplink: joinEui
+  Location,       // deployment.lat/lon as "51.0301, 7.8512"; empty removes it
+  SdOnly,         // storage.sdOnly: "true" or "false"
+  EnergySaving,   // power.energySaving: "true" or "false"
 };
 
-// Maps a console path to a field, case-insensitive: "name", "uplinks devEui", "uplinks joinEui"
+// Maps a console path to a field, case-insensitive: "name", "uplinks devEui", "uplinks joinEui",
+// "station location", "storage sdOnly", "power energySaving"
 // (`group` may be nullptr for top-level fields like "name").
 Field fieldFromPath(const char* group, const char* key);
 

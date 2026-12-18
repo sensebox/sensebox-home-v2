@@ -4,6 +4,7 @@
 #include "Clock.h"
 #include "Health.h"
 #include "SensorManager.h"
+#include "SleepPlan.h"
 
 // ---------------------------------------------------------------------------
 // Test doubles
@@ -35,6 +36,11 @@ struct FakeControl {
   int begins = 0;
   int resets = 0;
   int requests = 0;
+  uint32_t wakeMs = 0;          // warm-up after standby; 0 = no standby
+  bool failWake = false;
+  int standbys = 0;
+  int wakes = 0;
+  int deepAllowed = -1;  // last allowDeepStandby() value, -1 = never called
 };
 FakeControl g_fake;
 
@@ -45,7 +51,21 @@ class FakeSensor : public Sensor {
     ++g_fake.begins;
     start();
   }
-  void tick(uint32_t) override {}
+  void tick(uint32_t nowMs) override {
+    if (state_ == SensorState::WarmingUp && nowMs - wokenMs_ >= g_fake.wakeMs) state_ = SensorState::Ready;
+  }
+  uint32_t standbyWakeMs() const override { return g_fake.wakeMs; }
+  void standby(uint32_t) override {
+    ++g_fake.standbys;
+    state_ = SensorState::Standby;
+  }
+  void wake(uint32_t nowMs) override {
+    ++g_fake.wakes;
+    wokenMs_ = nowMs;
+    state_ = g_fake.failWake ? SensorState::Error : SensorState::WarmingUp;
+    if (g_fake.failWake) error_ = SensorError::CommError;
+  }
+  void allowDeepStandby(bool allowed) override { g_fake.deepAllowed = allowed ? 1 : 0; }
   bool requestMeasurement(uint32_t) override {
     if (state_ != SensorState::Ready) return false;
     ++g_fake.requests;
@@ -90,6 +110,7 @@ class FakeSensor : public Sensor {
   SensorState state_ = SensorState::Uninitialized;
   SensorError error_ = SensorError::None;
   bool hasResult_ = false;
+  uint32_t wokenMs_ = 0;
 };
 
 Sensor* createFake() { return new FakeSensor(); }
@@ -331,6 +352,102 @@ void test_async_measurement() {
   TEST_ASSERT_EQUAL(static_cast<int>(SensorError::Timeout), static_cast<int>(st.lastError));
 }
 
+// Runs the manager like the main loop in energy saving mode: jumps over the sleep times.
+// Returns the time awake.
+uint32_t runSleeping(SensorManager& mgr, uint64_t untilMs) {
+  uint32_t awakeMs = 0;
+  while (g_uptimeMs < untilMs) {
+    mgr.tick(static_cast<uint32_t>(g_uptimeMs));
+    const uint32_t sleepMs = sleepplan::durationMs(mgr.msUntilDue(static_cast<uint32_t>(g_uptimeMs)));
+    if (sleepMs == 0) awakeMs += 100;
+    g_uptimeMs += sleepMs > 0 ? sleepMs : 100;
+  }
+  return awakeMs;
+}
+
+void test_energy_saving_measures_on_the_grid_and_sleeps_in_between() {
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  CollectSink sink;
+  SensorManager mgr(clock, health, sink);
+  addSensor(0, "fake", 60);  // replaced by power.intervalSec
+  g_cfg.power.energySaving = true;
+  g_fake.wakeMs = 30000;
+  constexpr uint64_t kGridUtcMs = 1760000400000ull;  // a full 10 minutes
+  TEST_ASSERT_TRUE(clock.setUtc(kGridUtcMs + 100000, 0, TimeSource::Browser));
+  mgr.configure(g_cfg, kDrivers, 1);
+  mgr.begin(0);
+
+  const uint32_t awakeMs = runSleeping(mgr, 500000 + 2 * 600000 + 5000);
+  TEST_ASSERT_EQUAL(6, sink.count);  // 3 measurements x 2 values
+  for (int i = 0; i < sink.count; ++i) TEST_ASSERT_EQUAL_UINT32(0, sink.items[i].timestamp % 600);
+  TEST_ASSERT_EQUAL(4, g_fake.standbys);  // before the first measurement and after each one
+  TEST_ASSERT_EQUAL(3, g_fake.wakes);
+  TEST_ASSERT_TRUE(awakeMs < 5000);  // also sleeps during the warm-up
+}
+
+void test_energy_saving_without_standby_or_clock() {
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  CollectSink sink;
+  SensorManager mgr(clock, health, sink);
+  addSensor(0, "fake", 60);
+  g_cfg.power.energySaving = true;
+  mgr.configure(g_cfg, kDrivers, 1);
+  mgr.begin(0);
+  runSleeping(mgr, 601000);
+  TEST_ASSERT_EQUAL(4, sink.count);  // at the start and after 10 min
+  TEST_ASSERT_EQUAL(0, g_fake.standbys);
+}
+
+void test_failed_wake_is_retried() {
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  CollectSink sink;
+  SensorManager mgr(clock, health, sink);
+  addSensor(0, "fake", 60);
+  g_cfg.power.energySaving = true;
+  g_fake.wakeMs = 30000;
+  g_fake.failWake = true;
+  mgr.configure(g_cfg, kDrivers, 1);
+  mgr.begin(0);
+  runSleeping(mgr, 600000);
+  TEST_ASSERT_EQUAL(1, g_fake.wakes);
+  TEST_ASSERT_EQUAL(1, g_fake.resets);
+  SensorSlotStatus st;
+  mgr.status(0, static_cast<uint32_t>(g_uptimeMs), st);
+  TEST_ASSERT_EQUAL_UINT32(1, st.errorCount);
+  TEST_ASSERT_EQUAL(4, sink.count);  // measured again after the reset
+}
+
+void test_no_standby_without_energy_saving() {
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  CollectSink sink;
+  SensorManager mgr(clock, health, sink);
+  addSensor(0, "fake", 600);
+  g_fake.wakeMs = 30000;
+  mgr.configure(g_cfg, kDrivers, 1);
+  mgr.begin(0);
+  runUntil(mgr, 601000);
+  TEST_ASSERT_EQUAL(4, sink.count);
+  TEST_ASSERT_EQUAL(0, g_fake.standbys);
+}
+
+void test_allow_deep_standby_reaches_the_sensors() {
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  CollectSink sink;
+  SensorManager mgr(clock, health, sink);
+  addSensor(0, "fake", 60);
+  addSensor(1, "unknown", 60);  // no driver: must be skipped
+  mgr.configure(g_cfg, kDrivers, 1);
+  mgr.allowDeepStandby(false);
+  TEST_ASSERT_EQUAL(0, g_fake.deepAllowed);
+  mgr.allowDeepStandby(true);
+  TEST_ASSERT_EQUAL(1, g_fake.deepAllowed);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_measures_on_interval_and_stamps_measurements);
@@ -341,5 +458,10 @@ int main() {
   RUN_TEST(test_failing_sensor_does_not_affect_others);
   RUN_TEST(test_disabled_sensor_is_not_started);
   RUN_TEST(test_async_measurement);
+  RUN_TEST(test_energy_saving_measures_on_the_grid_and_sleeps_in_between);
+  RUN_TEST(test_energy_saving_without_standby_or_clock);
+  RUN_TEST(test_failed_wake_is_retried);
+  RUN_TEST(test_no_standby_without_energy_saving);
+  RUN_TEST(test_allow_deep_standby_reaches_the_sensors);
   return UNITY_END();
 }

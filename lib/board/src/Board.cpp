@@ -2,6 +2,9 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <driver/gpio.h>
+#include <esp_sleep.h>
+#include <tusb.h>
 
 #include "Log.h"
 
@@ -60,5 +63,28 @@ size_t scanSensorBus(uint8_t* found, size_t max) {
 }
 
 bool serviceButtonPressed() { return digitalRead(kServiceButtonPin) == LOW; }
+
+void setRadioPower(bool on) {
+  pinMode(PIN_XB1_ENABLE, OUTPUT);
+  digitalWrite(PIN_XB1_ENABLE, on ? LOW : HIGH);
+}
+
+// Without VBUS sensing, unplugging only shows as a suspended bus.
+bool usbHostConnected() { return tud_mounted() && !tud_suspended(); }
+
+bool lightSleep(uint32_t ms) {
+  // The power switches must keep their level, or the sensors would restart on every sleep.
+  for (const int pin : {IO_ENABLE, PIN_XB1_ENABLE, PIN_SD_ENABLE, PIN_RGB_LED}) {
+    gpio_sleep_sel_dis(static_cast<gpio_num_t>(pin));
+  }
+  const gpio_num_t button = static_cast<gpio_num_t>(kServiceButtonPin);
+  gpio_wakeup_enable(button, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(ms) * 1000u);
+  const esp_err_t err = esp_light_sleep_start();
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  gpio_wakeup_disable(button);
+  return err == ESP_OK;
+}
 
 }  // namespace board

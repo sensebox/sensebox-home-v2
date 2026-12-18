@@ -28,4 +28,14 @@ size_t scanSensorBus(uint8_t* found, size_t max);
 // Raw button level (true = pressed).
 bool serviceButtonPressed();
 
+// Switches the power of the LoRa module (XBee socket 1). It is on after the start.
+void setRadioPower(bool on);
+
+// True while a computer is connected over USB (not with a charger or power bank).
+bool usbHostConnected();
+
+// Light sleep for up to `ms`; the BOOT button ends it early. RAM, pin levels and the uptime are
+// kept, all tasks stand still. USB doesn't work meanwhile. False if the chip refused to sleep.
+bool lightSleep(uint32_t ms);
+
 }  // namespace board
