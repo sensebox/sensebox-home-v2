@@ -627,9 +627,9 @@ Cayenne frames carry no timestamp, and the OSeM integration uses the arrival tim
 
 ### SPS30 operation
 - 5 V supply via the adapter board, I2C at 100 kHz.
-- Start the measurement, wait 30 s warm-up (`Q_WARMUP`), then poll `read_data_ready` every second, never block.
+- Start the measurement, wait the warm-up (`warmupSec`, 8–30 s, default 30; `Q_WARMUP`), then poll `read_data_ready` every second, never block.
 - Automatic fan cleaning every 4 days (configurable). Read and log the device status register (fan/laser errors).
-- Duty-cycled in energy saving mode: measurement stopped between two values, 30 s warm-up before each one, fan cleaning started by the driver.
+- Duty-cycled in energy saving mode: measurement stopped and the sensor in its sleep mode between two values (firmware ≥ 2.0; idle mode while an OTA self-test runs, and woken by a shutdown handler before every software restart, so an older firmware finds it awake), warm-up before each one, fan cleaning started by the driver.
 
 ### AM2315C (temperature / humidity)
 [Adafruit 5182](https://www.adafruit.com/product/5182): an **AHT20** chip in a 98 mm encased probe on a 50 cm cable.
@@ -802,7 +802,7 @@ Every phase ends with something running on real hardware. Phases 0–7 make up t
 6. Generic HTTP/MQTT uplink for custom endpoints
 7. LoRaWAN downlink commands, status frame
 8. Metadata model sync with openSenseMap / openSenseLab (SOSA/SSN)
-9. Battery operation: the energy saving mode exists for SD card only (2026-12-17). Open: LoRaWAN in this mode, battery level (MAX17048), BMS hardware
+9. Battery operation: the energy saving mode exists for SD card only (2026-12-17). Open: LoRaWAN in this mode, BMS hardware. The battery level is logged with a MAX17048 (driver added 2026-12-17)
 10. 30-day soak test as a standing release gate
 11. SHT4x driver (the HDC1080 driver already exists, added 2026-10-13 for bench testing) and `tools/sd_backfill.py` (upload SD data to fill OSeM gaps)
 12. Optional: LoRaWAN session persistence across reboots, or a switch to RadioLib (session persistence built in, SX126x radios)

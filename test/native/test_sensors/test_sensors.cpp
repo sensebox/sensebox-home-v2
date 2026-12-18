@@ -40,6 +40,7 @@ struct FakeControl {
   bool failWake = false;
   int standbys = 0;
   int wakes = 0;
+  int deepAllowed = -1;  // last allowDeepStandby() value, -1 = never called
 };
 FakeControl g_fake;
 
@@ -64,6 +65,7 @@ class FakeSensor : public Sensor {
     state_ = g_fake.failWake ? SensorState::Error : SensorState::WarmingUp;
     if (g_fake.failWake) error_ = SensorError::CommError;
   }
+  void allowDeepStandby(bool allowed) override { g_fake.deepAllowed = allowed ? 1 : 0; }
   bool requestMeasurement(uint32_t) override {
     if (state_ != SensorState::Ready) return false;
     ++g_fake.requests;
@@ -432,6 +434,20 @@ void test_no_standby_without_energy_saving() {
   TEST_ASSERT_EQUAL(0, g_fake.standbys);
 }
 
+void test_allow_deep_standby_reaches_the_sensors() {
+  Clock clock(fakeUptimeMs);
+  HealthRegistry health(fakeUptimeS);
+  CollectSink sink;
+  SensorManager mgr(clock, health, sink);
+  addSensor(0, "fake", 60);
+  addSensor(1, "unknown", 60);  // no driver: must be skipped
+  mgr.configure(g_cfg, kDrivers, 1);
+  mgr.allowDeepStandby(false);
+  TEST_ASSERT_EQUAL(0, g_fake.deepAllowed);
+  mgr.allowDeepStandby(true);
+  TEST_ASSERT_EQUAL(1, g_fake.deepAllowed);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_measures_on_interval_and_stamps_measurements);
@@ -446,5 +462,6 @@ int main() {
   RUN_TEST(test_energy_saving_without_standby_or_clock);
   RUN_TEST(test_failed_wake_is_retried);
   RUN_TEST(test_no_standby_without_energy_saving);
+  RUN_TEST(test_allow_deep_standby_reaches_the_sensors);
   return UNITY_END();
 }

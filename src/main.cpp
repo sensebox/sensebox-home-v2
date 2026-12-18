@@ -234,6 +234,7 @@ void runSelfTest(uint32_t nowMs) {
     case SelfTest::Result::Passed:
       if (updater::markValid()) {
         LOGI("ota", "new firmware %s passed the self-test and is kept", SBH_FW_VERSION);
+        g_sensors.allowDeepStandby(true);  // no rollback any more
       } else {
         LOGE("ota", "could not mark the firmware as valid");
       }
@@ -431,6 +432,8 @@ void setup() {
     g_windowMeans.add(&g_measurementLog);
     g_windowMeans.add(&g_sd);
     g_sensors.configure(g_config, drivers::table(), drivers::count());
+    // Not while a fresh firmware is checked: the old one couldn't wake a sleeping sensor.
+    g_sensors.allowDeepStandby(!g_selfTest.running());
     g_sensors.begin(millis());
 
     sysinfo::breadcrumb("setup:uplinks");

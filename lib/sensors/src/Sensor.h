@@ -91,6 +91,10 @@ class Sensor {
   virtual void standby(uint32_t nowMs) { (void)nowMs; }
   // Standby -> WarmingUp. On failure the state becomes Error.
   virtual void wake(uint32_t nowMs) { (void)nowMs; }
+  // Whether standby() may use a deeper sleep that only this firmware wakes from. Off while a fresh
+  // firmware is being checked: after a rollback the old firmware couldn't start the sensor again.
+  // Off by default; takes effect at the next standby().
+  virtual void allowDeepStandby(bool allowed) { (void)allowed; }
   // Optional: serial number for traceability.
   virtual bool serialNumber(char* buf, size_t len) const {
     (void)buf;

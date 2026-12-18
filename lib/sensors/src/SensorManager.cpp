@@ -172,6 +172,12 @@ bool SensorManager::wantsStandby(const Slot& s, uint32_t nowMs) const {
   return wakeMs > 0 && timeUntil(nowMs, s.nextMeasureMs) > wakeMs + kWakeMarginMs + kMinStandbyMs;
 }
 
+void SensorManager::allowDeepStandby(bool allowed) {
+  for (size_t i = 0; i < slotCount_; ++i) {
+    if (slots_[i].sensor != nullptr) slots_[i].sensor->allowDeepStandby(allowed);
+  }
+}
+
 uint32_t SensorManager::msUntilDue(uint32_t nowMs) const {
   uint32_t due = sleepplan::kNothingDue;
   for (size_t i = 0; i < slotCount_; ++i) {

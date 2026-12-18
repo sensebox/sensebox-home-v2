@@ -50,7 +50,8 @@ size_t formatMeasurement(const Measurement& m, char* buf, size_t cap) {
   if (isnan(m.value)) {
     strcpy(value, "nan");
   } else {
-    snprintf(value, sizeof(value), "%.2f", static_cast<double>(m.value));
+    // Battery voltage: 10 mV steps would be too coarse for a discharge curve.
+    snprintf(value, sizeof(value), "%.*f", m.unit == Unit::Volt ? 3 : 2, static_cast<double>(m.value));
   }
   return clampLen(snprintf(buf, cap, "%s,%s,%u,%s,%s,%s,%s,0x%03x\n", time, uptime, m.sensorSlot,
                            phenomenonName(m.phenomenon), valueKindName(m.kind), value, unitSymbol(m.unit), m.quality),

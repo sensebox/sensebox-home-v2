@@ -18,6 +18,9 @@ constexpr PhenomenonInfo kPhenomena[] = {
     {Phenomenon::PM2_5, "pm2_5", "pm2_5", Unit::UgPerM3},
     {Phenomenon::PM4, "pm4", "pm4", Unit::UgPerM3},
     {Phenomenon::PM10, "pm10", "pm10", Unit::UgPerM3},
+    {Phenomenon::BatteryVoltage, "battery_voltage", "bat_v", Unit::Volt},
+    {Phenomenon::BatterySoc, "battery_soc", "bat_soc", Unit::Percent},
+    {Phenomenon::BatteryRate, "battery_rate", "bat_rate", Unit::PercentPerHour},
 };
 
 }  // namespace
@@ -52,6 +55,8 @@ const char* unitSymbol(Unit u) {
     case Unit::DegC: return "°C";
     case Unit::Percent: return "%";
     case Unit::UgPerM3: return "µg/m³";
+    case Unit::Volt: return "V";
+    case Unit::PercentPerHour: return "%/h";
     default: return "";
   }
 }

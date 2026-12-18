@@ -16,7 +16,6 @@ namespace {
 
 constexpr const char* kMount = "/sd";
 constexpr uint32_t kSpiHz = 8000000;
-constexpr uint8_t kMaxOpenFiles = 2;  // each open file costs heap
 constexpr uint32_t kPowerUpMs = 50;
 
 SPIClass g_spi(HSPI);  // the default SPI bus belongs to the LoRa radio
@@ -43,7 +42,7 @@ bool SdCardFs::mount() {
   power(true);
   delay(kPowerUpMs);
   g_spi.begin(PIN_SD_SCLK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
-  if (!SD.begin(PIN_SD_CS, g_spi, kSpiHz, kMount, kMaxOpenFiles, false) || SD.cardType() == CARD_NONE) {
+  if (!SD.begin(PIN_SD_CS, g_spi, kSpiHz, kMount, maxOpenFiles_, false) || SD.cardType() == CARD_NONE) {
     SD.end();
     g_spi.end();
     power(false);

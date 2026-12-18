@@ -162,6 +162,11 @@ void test_measurement_line() {
   storagefmt::formatMeasurement(meas(Phenomenon::PM10, NAN, 125, quality::kTimeUnsynced), buf, sizeof(buf));
   TEST_ASSERT_NOT_NULL(strstr(buf, ",nan,"));
   TEST_ASSERT_EQUAL(0, storagefmt::formatMeasurement(meas(Phenomenon::PM10, 1.0f, 1), buf, 10));  // doesn't fit
+  storagefmt::formatMeasurement(meas(Phenomenon::BatteryVoltage, 3.8125f, 125, quality::kTimeUnsynced), buf, sizeof(buf));
+  TEST_ASSERT_NOT_NULL(strstr(buf, ",battery_voltage,raw,3.81"));
+  TEST_ASSERT_NULL(strstr(buf, ",3.81,"));  // three decimals
+  storagefmt::formatMeasurement(meas(Phenomenon::BatteryRate, -0.416f, 125, quality::kTimeUnsynced), buf, sizeof(buf));
+  TEST_ASSERT_NOT_NULL(strstr(buf, ",battery_rate,raw,-0.42,%/h,"));
 }
 
 void test_log_line() {
@@ -202,6 +207,14 @@ void test_file_names() {
   TEST_ASSERT_EQUAL(static_cast<int>(Phenomenon::Unknown), static_cast<int>(ph));
   TEST_ASSERT_FALSE(storagefmt::parseFileName("B000042-0003-notes.csv", boot, part));
   TEST_ASSERT_FALSE(storagefmt::parseFileName("B000042-0003-../x.csv", boot, part));
+  char battery[storagefmt::kPathLen];
+  storagefmt::dataFilePath(999999, 9999, Phenomenon::BatteryVoltage, battery, sizeof(battery));  // the longest name
+  TEST_ASSERT_EQUAL_STRING("/data/B999999-9999-battery_voltage.csv", battery);
+  uint32_t batteryBoot = 0;
+  uint16_t batteryPart = 0;
+  Phenomenon batteryPh = Phenomenon::Unknown;
+  TEST_ASSERT_TRUE(storagefmt::parseFileName(battery + 6, batteryBoot, batteryPart, &batteryPh));
+  TEST_ASSERT_EQUAL(static_cast<int>(Phenomenon::BatteryVoltage), static_cast<int>(batteryPh));
   TEST_ASSERT_TRUE(storagefmt::fileKey(42, 1, Phenomenon::PM10) < storagefmt::fileKey(42, 2, Phenomenon::PM1));
 }
 

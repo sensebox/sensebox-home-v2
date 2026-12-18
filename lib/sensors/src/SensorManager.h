@@ -49,6 +49,9 @@ class SensorManager {
   // sensor starts or measures. The box may sleep that long; a warm-up doesn't need the CPU.
   uint32_t msUntilDue(uint32_t nowMs) const;
 
+  // Passed on to every sensor, see Sensor::allowDeepStandby(). Call after configure().
+  void allowDeepStandby(bool allowed);
+
   size_t slotCount() const { return slotCount_; }
   bool status(size_t index, uint32_t nowMs, SensorSlotStatus& out) const;
   // Driver of a slot (e.g. for serial number / descriptor). nullptr if none.

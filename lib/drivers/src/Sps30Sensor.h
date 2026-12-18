@@ -5,15 +5,19 @@
 #include "Sensor.h"
 
 // Sensirion SPS30 particulate matter sensor (I2C 0x69), plan §6 "SPS30 operation".
-// Runs in continuous measurement mode; after start it needs 30 s before values are valid.
+// Runs in continuous measurement mode; after start it needs `warmupSec` (8-30 s, default 30)
+// before values are valid. Sensirion: 8 s suffice above 200 particles/cm3, 16 s above 100, 30 s
+// below.
 // In energy saving mode the measurement (fan and laser) is stopped between two values. The sensor
-// is then in its idle mode, not in its sleep mode: from there a firmware without a wake-up
-// sequence (e.g. after a rollback) couldn't start it again.
+// then sleeps (~40 uA instead of ~330 uA idle; firmware >= 2.0 only). A firmware without a
+// wake-up sequence couldn't start it from there, so it only sleeps once a fresh firmware passed
+// its self-test (allowDeepStandby), and every software restart wakes it first.
 
 extern const SensorDescriptor kSps30Descriptor;
 
 class Sps30Sensor : public Sensor {
  public:
+  ~Sps30Sensor() override;
   const SensorDescriptor& descriptor() const override { return kSps30Descriptor; }
   void begin(const config::SensorConfig& cfg, uint32_t nowMs) override;
   void tick(uint32_t nowMs) override;
@@ -25,6 +29,7 @@ class Sps30Sensor : public Sensor {
   uint32_t standbyWakeMs() const override;
   void standby(uint32_t nowMs) override;
   void wake(uint32_t nowMs) override;
+  void allowDeepStandby(bool allowed) override { deepStandbyAllowed_ = allowed; }
   bool serialNumber(char* buf, size_t len) const override;
 
  private:
@@ -33,12 +38,17 @@ class Sps30Sensor : public Sensor {
   void pollMeasurement(uint32_t nowMs);
   bool checkDeviceStatus();
   bool fanCleaningDue() const;
+  static void wakeBeforeRestart();
 
   SensirionI2cSps30 sps_;
   SensorState state_ = SensorState::Uninitialized;
   SensorError error_ = SensorError::None;
   uint32_t fanCleaningDays_ = 4;
+  uint32_t warmupMs_ = 30000;
   uint32_t warmupUntilMs_ = 0;
+  bool canSleep_ = false;  // firmware >= 2.0
+  bool deepStandbyAllowed_ = false;
+  bool sleeping_ = false;
   // Energy saving mode only: the driver cleans the fan itself, see standby().
   bool autoCleaningOff_ = false;
   bool cleanedOnce_ = false;

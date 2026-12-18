@@ -276,7 +276,7 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 | Field | Default | Description |
 |---|---|---|
 | `slot` | **required** | Number of this sensor, `0`–`7`, unique. Uplink channels refer to sensors by slot. |
-| `type` | **required** | Driver: `hdc1080`, `am2315c` or `sps30` (see table below). An unknown type shows up as an `ERROR` sensor in `status`. |
+| `type` | **required** | Driver: `hdc1080`, `am2315c`, `sps30` or `max17048` (see table below). An unknown type shows up as an `ERROR` sensor in `status`. |
 | `enabled` | `true` | `false` keeps the sensor in the config but doesn't start it. |
 | `intervalSec` | `60` | Measurement interval in seconds, `1`–`86400`. Once the clock is synced, measurements run on the UTC clock (60 → every full minute) if the interval divides a day. |
 | `calibration` | none | Per phenomenon: `{ "<phenomenon>": { "gain": 1.0, "offset": 0.0 } }`. Produces an additional *corrected* value `raw × gain + offset`; the raw value is kept. If present, averages and uploads use the corrected value. Max. 4 entries. |
@@ -288,9 +288,10 @@ All sections are optional; missing fields use the defaults below. Unknown fields
 |---|---|---|---|---|
 | `hdc1080` | TI HDC1080 (senseBox temperature/humidity board) | `0x40` | `air_temperature`, `relative_humidity` | none |
 | `am2315c` | Adafruit AM2315C (encased AHT20 probe) | `0x38` | `air_temperature`, `relative_humidity` | none |
-| `sps30` | Sensirion SPS30 particulate matter sensor | `0x69` | `pm1`, `pm2_5`, `pm4`, `pm10` | `fanCleaningIntervalDays` (default `4`): automatic fan cleaning interval |
+| `sps30` | Sensirion SPS30 particulate matter sensor | `0x69` | `pm1`, `pm2_5`, `pm4`, `pm10` | `fanCleaningIntervalDays` (default `4`): automatic fan cleaning interval; `warmupSec` (default `30`, `8`–`30`): warm-up after each start |
+| `max17048` | MAX17048 battery fuel gauge (one LiPo cell) | `0x36` | `battery_voltage`, `battery_soc`, `battery_rate` | none |
 
-All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 30 s to warm up after starting; values from that time are not used.
+All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs `warmupSec` (default 30 s) to warm up after starting; values from that time are not used. Sensirion specifies 8 s above 200 particles/cm³, 16 s above 100 and 30 s below, so a shorter warm-up makes values in clean air less accurate.
 
 **Phenomena** (used in `calibration` and in uplink `channels`):
 
@@ -299,6 +300,9 @@ All sensors use the QWIIC/I2C bus (SDA 39, SCL 40) at 100 kHz. The SPS30 needs 3
 | `air_temperature` | °C |
 | `relative_humidity` | % |
 | `pm1`, `pm2_5`, `pm4`, `pm10` | µg/m³ |
+| `battery_voltage` | V |
+| `battery_soc` (state of charge) | % |
+| `battery_rate` (positive = charging, negative = discharging) | %/h |
 
 ### `uplinks[]`
 
@@ -444,7 +448,10 @@ Each sensor can override them with parameters named `<prefix>.<field>`. Prefixes
 
 With `power.energySaving` (web page: **Settings → Energy saving**) the box measures every sensor once per `power.intervalSec` (default: every 10 minutes) and sleeps in between.
 
-In each cycle the box starts the SPS30 31 s before the measurement, measures, writes to the SD card, and stops the SPS30 again. The SD card, the LED and the LoRa module are off while it sleeps.
+In each cycle the box starts the SPS30 `warmupSec` + 1 s (default 31 s) before the measurement, measures, writes to the SD card, and puts the SPS30 to sleep again. The SD card, the LED and the LoRa module are off while it sleeps.
+
+- **The SPS30 uses most of the energy.** Its fan draws ~60 mA while it warms up; a `warmupSec` of e.g. `16` nearly halves that (accuracy: see `warmupSec` under **Sensor types**).
+- **The SPS30 sleeps** (~40 µA) between measurements if its firmware is 2.0 or newer (logged at start), otherwise it stays idle (~330 µA). Not during the 2 minutes in which a fresh firmware update is checked.
 
 - **LoRaWAN is off.** Its settings and the AppKey are kept. The files contain the single measurements only, no 10-min means.
 - **PM values vary more**, because each one is a single reading instead of a 10-min mean.
@@ -453,6 +460,16 @@ In each cycle the box starts the SPS30 31 s before the measurement, measures, wr
 - **No sleep while a computer is connected over USB**, or the connection would break. Measure the power consumption without a computer. If a sleeping box isn't recognised after plugging it in, press the reset button.
 - **Set the time in service mode.** There is no correction over LoRaWAN, and the clock is less accurate while sleeping, so check it now and then.
 - **SPS30 fan cleaning** is started by the firmware: in the first cycle after a start, then every `fanCleaningIntervalDays`. That cycle starts 12 s earlier.
+
+### Measuring the power consumption
+
+Connect a MAX17048 board between the battery and the box, with its I2C side on the QWIIC bus, and add `{ "slot": 2, "type": "max17048" }` to `sensors`. The box then logs the battery values with every measurement. Example: [am2315c-sps30-battery.json](config/examples/am2315c-sps30-battery.json).
+
+The gauge can't measure current. Calculate the mean current from two `battery_soc` values:
+
+`mean current [mA] = (SOC at start − SOC at end) / 100 × capacity [mAh] / hours`
+
+Use values at least a day apart in energy saving mode (a few hours in normal mode), at the same temperature, and leave out the first hours after charging. `battery_rate` has steps of 0.208 %/h, too coarse for a low consumption.
 
 ---
 

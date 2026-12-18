@@ -5,6 +5,7 @@
 #include <NetworkUdp.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <errno.h>
 #include <esp_mac.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,9 +32,12 @@ constexpr size_t kResponseSize = 6144;  // per request, freed afterwards
 constexpr uint8_t kMaxClients = 2;  // each WiFi station costs RAM
 constexpr uint32_t kRebootDelayMs = 500;
 constexpr uint32_t kLowHeapWarning = 30000;
-// The SD card isn't used in service mode, except while a file request runs: mounting it
-// costs ~5-9 KB of heap (FAT structures, file buffer), which must not starve WiFi.
+// The SD card isn't used in service mode, except while a file request runs. Mounting it with one
+// open file takes one contiguous block of ~8.4 KB (FAT volume and file, each with a 4 KB sector
+// buffer) plus ~1-2 KB for the SPI/SD driver. The total free heap must also leave room for WiFi.
+constexpr uint8_t kSdOpenFiles = 1;  // a request reads one file at a time
 constexpr uint32_t kMinHeapForSd = 16000;
+constexpr uint32_t kMinBlockForSd = 10000;
 constexpr size_t kMaxListedFiles = 40;  // newest files only
 constexpr size_t kDownloadChunk = 1436;  // one TCP segment
 
@@ -299,19 +303,24 @@ void sendSmallError(const char* msg) {
 // Mounts the card for the lifetime of one request.
 class SdSession {
  public:
-  SdSession() : ok_(sysinfo::freeHeap() >= kMinHeapForSd && fs_.mount()) {}
+  SdSession() : fs_(kSdOpenFiles), heapOk_(enoughHeap()), ok_(heapOk_ && fs_.mount()) {}
   ~SdSession() { fs_.unmount(); }
+  static bool enoughHeap() {
+    return sysinfo::freeHeap() >= kMinHeapForSd && sysinfo::largestFreeBlock() >= kMinBlockForSd;
+  }
+  bool heapOk() const { return heapOk_; }
   bool ok() const { return ok_; }
   SdCardFs& fs() { return fs_; }
 
  private:
   SdCardFs fs_;
+  bool heapOk_;
   bool ok_;
 };
 
 // Answer when SdSession isn't ok(). An empty card is not an error: it gives an empty list.
-void sendSdError() {
-  sendSmallError(sysinfo::freeHeap() < kMinHeapForSd
+void sendSdError(const SdSession& sd) {
+  sendSmallError(!sd.heapOk()
                      ? "not enough memory to read the SD card right now. Restart the box and try again."
                      : "SD card not found or not readable. Is it inserted and formatted as FAT32?");
 }
@@ -377,17 +386,13 @@ void onSdFile(const char* name, void* p) {
 void handleSdList(const SdKind& kind) {
   g.lastActivityMs = millis();
   sysinfo::watchdogFeed();
-  auto scan = sysinfo::makeTemp<FileScan>();
-  if (!scan) {
-    sendSmallError("out of memory");
-    return;
-  }
-  scan->kind = &kind;
-  const String& only = g.server->arg("phenomenon");
-  if (only.length() > 0 && !phenomenonFromName(only.c_str(), scan->only)) {
+  Phenomenon only = Phenomenon::Unknown;  // all
+  const String& onlyArg = g.server->arg("phenomenon");
+  if (onlyArg.length() > 0 && !phenomenonFromName(onlyArg.c_str(), only)) {
     sendSmallError("unknown phenomenon");
     return;
   }
+  uint64_t before = UINT64_MAX;
   if (g.server->hasArg("before")) {
     uint32_t boot;
     uint16_t part;
@@ -396,14 +401,28 @@ void handleSdList(const SdKind& kind) {
       sendSmallError("invalid file name");
       return;
     }
-    scan->before = storagefmt::fileKey(boot, part, ph);
+    before = storagefmt::fileKey(boot, part, ph);
   }
+  // Mount first: the card needs the largest heap block, the file list fits in what is left.
   SdSession sd;
   if (!sd.ok()) {
-    sendSdError();
+    sendSdError(sd);
     return;
   }
-  sd.fs().list(kind.dir, onSdFile, scan.get());
+  auto scan = sysinfo::makeTemp<FileScan>();
+  if (!scan) {
+    sendSmallError("out of memory");
+    return;
+  }
+  scan->kind = &kind;
+  scan->only = only;
+  scan->before = before;
+  // A missing directory (nothing written yet) is an empty list; any other failure is an error,
+  // not "0 files".
+  if (!sd.fs().list(kind.dir, onSdFile, scan.get()) && errno != ENOENT) {
+    sendSmallError("could not read the directory on the SD card");
+    return;
+  }
   // newest first
   for (size_t i = 1; i < scan->count; ++i) {
     for (size_t j = i; j > 0 && scan->items[j].key > scan->items[j - 1].key; --j) {
@@ -478,7 +497,7 @@ void handleSdDelete(const SdKind& kind) {
   }
   SdSession sd;
   if (!sd.ok()) {
-    sendSdError();
+    sendSdError(sd);
     return;
   }
   if (all && !sd.fs().list(kind.dir, onSdFile, scan.get())) {
@@ -514,14 +533,14 @@ void handleSdFile(const SdKind& kind) {
     sendSmallError("invalid file name");
     return;
   }
+  SdSession sd;  // first: the card needs the largest heap block
+  if (!sd.ok()) {
+    sendSdError(sd);
+    return;
+  }
   auto chunk = sysinfo::makeTempBuffer(kDownloadChunk);
   if (!chunk) {
     sendSmallError("out of memory");
-    return;
-  }
-  SdSession sd;
-  if (!sd.ok()) {
-    sendSdError();
     return;
   }
   char path[storagefmt::kPathLen];

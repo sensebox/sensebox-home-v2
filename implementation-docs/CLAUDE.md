@@ -92,7 +92,7 @@ Not yet confirmed on hardware (⚠️): everything that concerns the sleep itsel
 - `power.energySaving`: `sleepUntilDue()` in `src/main.cpp` ends each pass with a light sleep until `SensorManager::msUntilDue()` / `SdStore::msUntilDue()`. Anything new that needs regular work in this mode must be part of that calculation.
 - Light sleep, not deep sleep: RAM, pin levels and `esp_timer` (uptime, `millis()`) are kept, so there is no reboot, no new boot ID and no startup window per cycle. FreeRTOS ticks stand still.
 - Sensors that draw much power while idle implement `standbyWakeMs()` / `standby()` / `wake()`.
-- The SPS30 goes to idle, not to its sleep mode: a firmware without a wake-up sequence (rollback) couldn't start it again.
+- The SPS30 goes to its sleep mode (firmware ≥ 2.0, else idle). A firmware without a wake-up sequence couldn't start it from there, so: no sleep while an OTA self-test runs (`SensorManager::allowDeepStandby()`), a shutdown handler wakes it before every `esp_restart()`, and `start()` always sends the wake-up sequence first. Not covered: a crash after the self-test followed by a manual downgrade without power cycle (⚠️ whether a reset cuts the sensor's power is unknown).
 - `SdStore::suspend()` unmounts on purpose; `status().mounted` stays true. The free space is only checked every 6 h, because it can read the whole FAT.
 - USB stops during light sleep, so the box stays awake while a USB host is connected.
 

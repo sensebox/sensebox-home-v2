@@ -14,6 +14,9 @@ enum class Phenomenon : uint8_t {
   PM2_5,
   PM4,
   PM10,
+  BatteryVoltage,
+  BatterySoc,   // state of charge
+  BatteryRate,  // change of the state of charge: > 0 charging, < 0 discharging
   Count
 };
 
@@ -22,6 +25,8 @@ enum class Unit : uint8_t {
   DegC,
   Percent,
   UgPerM3,
+  Volt,
+  PercentPerHour,
   Count
 };
 
